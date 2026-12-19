@@ -3,8 +3,10 @@
 import * as THREE from 'three';
 import { ConvexHull } from 'three/addons/math/ConvexHull.js';
 import { loadKit, facadeMaterial, STYLES } from './kit.js';
-import * as sfx from './sfx.js';
+import * as sfx from './sfx.js?v=2';
 import { makeOpening } from './opening.js';
+import { makeCity, CELL, CURB, polyLen, pointAt, slicePoly, offsetPoly, inside } from './city.js';
+import { planBuses, DOOR_AHEAD } from './buses.js?v=3';
 import RAPIER from 'https://cdn.jsdelivr.net/npm/@dimforge/rapier3d-compat@0.14.0/rapier.es.js';
 
 await RAPIER.init();
@@ -54,7 +56,7 @@ const sun = new THREE.DirectionalLight(0xffe0bb, 2.4);
 sun.position.set(-220, 320, 140);
 sun.castShadow = true;
 sun.shadow.mapSize.set(2048, 2048);
-Object.assign(sun.shadow.camera, { left: -320, right: 320, top: 320, bottom: -320, near: 10, far: 1000 });
+Object.assign(sun.shadow.camera, { left: -360, right: 360, top: 360, bottom: -360, near: 10, far: 1000 });
 sun.shadow.bias = -0.0004;
 sun.shadow.normalBias = 0.4;
 scene.add(sun);
@@ -208,7 +210,7 @@ const byCollider = new Map();
 let meshesDirty = true, pieceMeshes = [];
 const broken = new Set();
 function markBroken(o) { if (o == null) return; broken.add(o); $('broken').textContent = broken.size; }
-const DENSITY = { bld: 1, lamp: 60, tree: 25, car: 30 };
+const DENSITY = { bld: 1, lamp: 60, tree: 25, car: 30, bus: 70, stop: 40 };
 const breakOf = P => P.breakForce ?? 9.81 * Math.max(20, P.foot) * 80;
 
 function createPiece(o) {
@@ -223,7 +225,7 @@ function createPiece(o) {
   mesh.updateMatrixWorld();
   let r = 0, r3 = 0, minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
   for (const v of hull.verts) { r = Math.max(r, Math.hypot(v.x, v.z)); r3 = Math.max(r3, v.length()); minX = Math.min(minX, v.x); maxX = Math.max(maxX, v.x); minZ = Math.min(minZ, v.z); maxZ = Math.max(maxZ, v.z); }
-  const P = { mesh, parts, hull, off: o.off, cuts: o.cuts, pal: o.pal, orig: o.orig ?? null, box: o.box || null,
+  const P = { mesh, parts, hull, off: o.off, cuts: o.cuts, pal: o.pal, orig: o.orig ?? null, baseY: o.baseY ?? BASE_Y, box: o.box || null,
     kind: o.kind || 'bld', mats, cutIdx, breakForce: o.breakForce, car: null,
     dynamic: false, kinematic: false, body: null, colliders: [], collider: null, r, r3, foot: (maxX - minX) * (maxZ - minZ),
     vol: parts.reduce((a, p) => a + hullVolume(p.hull, hullCentroid(p.hull)), 0), floatT: 0, gap: false, wet: false, prevVel: new V3(), born: performance.now() };
@@ -310,6 +312,8 @@ function removePiece(P) {
   if (P.car) P.car.dead = true;
   meshesDirty = true;
 }
+// 버스 안에서는 내 버스를 겨누지 않는다(창밖으로 마법)
+function aimMeshes() { const b = player.aboard; return b ? getMeshes().filter(m => m !== b.P.mesh) : getMeshes(); }
 function getMeshes() {
   if (meshesDirty) { pieceMeshes = pieces.map(p => p.mesh); pieceMeshes.push(...groundMeshes); meshesDirty = false; }
   return pieceMeshes;
@@ -342,7 +346,7 @@ function respawn(P, comps, cuts) {
     if (anchored) {
       const wpts = shifted.flatMap(pt => pt.hull.verts).map(v => v.clone().applyQuaternion(q).add(pos));
       const minY = Math.min(...wpts.map(p => p.y)), maxY = Math.max(...wpts.map(p => p.y));
-      if (minY < BASE_Y + 0.3) {
+      if (minY < P.baseY + 0.3) {
         const base = wpts.filter(p => p.y < minY + 0.4);
         const bx = Math.max(...base.map(p => p.x)) - Math.min(...base.map(p => p.x));
         const bz = Math.max(...base.map(p => p.z)) - Math.min(...base.map(p => p.z));
@@ -352,7 +356,7 @@ function respawn(P, comps, cuts) {
       }
     }
     const r = pos.clone().sub(com);
-    made.push(createPiece({ parts: shifted, off: P.off.clone().add(c), cuts, pal: P.pal, orig: P.orig, mats: P.mats, cutIdx: P.cutIdx, kind: P.kind, breakForce: P.breakForce,
+    made.push(createPiece({ parts: shifted, off: P.off.clone().add(c), cuts, pal: P.pal, orig: P.orig, baseY: P.baseY, mats: P.mats, cutIdx: P.cutIdx, kind: P.kind, breakForce: P.breakForce,
       pos, rot: q, dynamic: dyn, linvel: dyn ? lv.clone().add(av.clone().cross(r)) : null, angvel: dyn ? (tilt || av.clone()) : null }));
   }
   return made;
@@ -465,7 +469,7 @@ function carve(pathNdc) {
   if (src.length) samp.push(src[src.length - 1]);
   if (samp.length < 2) return res;
   const who = samp.map(sp => {
-    const hit = world.castRay(new RAPIER.Ray(E, rayDir(pxToNdc(sp))), 3000, true, undefined, SEE_GROUPS);
+    const hit = world.castRay(new RAPIER.Ray(E, rayDir(pxToNdc(sp))), 3000, true, undefined, SEE_GROUPS, undefined, player.aboard?.P.body);
     if (!hit) return null;
     const hd = hit.collider.handle;
     return byCollider.get(hd) || lampByCollider.get(hd) || null;
@@ -519,83 +523,119 @@ function carve(pathNdc) {
   return res;
 }
 
-// ---------- 도시 ----------
-const BLOCKS = 9, LOT = 14, LOTS = 3, ROAD = 14, PITCH = LOT * LOTS + ROAD, HALF = BLOCKS * PITCH / 2;
-// ---------- 섬: 도시 둘레는 바닷가 산책로, 그 밖은 바다(빠지면 죽는다) ----------
-const SEA_Y = -2.6, CITY_EDGE = HALF + ROAD / 2, ISLE_N = 192;
-const isleR = (() => {
-  const r = mulberry32(seed + 3);
-  const waves = [0, 1, 2, 3].map(() => [r() * 6.283, 2 + Math.floor(r() * 6)]);
-  const out = [];
-  for (let i = 0; i < ISLE_N; i++) {
-    const th = i / ISLE_N * Math.PI * 2;
-    const sq = CITY_EDGE / Math.max(Math.abs(Math.cos(th)), Math.abs(Math.sin(th)));
-    let m = 40;
-    for (const [ph, f] of waves) m += 5 * Math.sin(th * f + ph);
-    out.push(sq + m);
-  }
-  return out;
-})();
-function isleRadius(x, z) {
-  let th = Math.atan2(z, x); if (th < 0) th += Math.PI * 2;
-  const f = th / (Math.PI * 2) * ISLE_N, i = Math.floor(f) % ISLE_N, t = f - Math.floor(f);
-  return isleR[i] * (1 - t) + isleR[(i + 1) % ISLE_N] * t;
+// ---------- 섬: 해안선·언덕·길·구획은 city.js가 시드로 정한다. 그 밖은 바다(빠지면 죽는다) ----------
+const plan = makeCity(seed);
+const { groundH, onIsland } = plan;
+const busPlan = planBuses(plan, mulberry32(seed + 41));
+const SEA_Y = -2.6, ISLE_N = 192;
+const GROUND_ONLY = grp(G.PLAYER, G.GROUND);
+// 그 자리의 실제 바닥(연석·축대 포함) 높이
+function surfaceY(x, z) {
+  const hit = world.castRay(new RAPIER.Ray({ x, y: 150, z }, { x: 0, y: -1, z: 0 }), 200, true, undefined, GROUND_ONLY);
+  return hit ? 150 - (hit.timeOfImpact ?? hit.toi) : groundH(x, z);
 }
-const onIsland = (x, z) => Math.hypot(x, z) < isleRadius(x, z);
-const isleP = isleR.map((R, i) => { const th = i / ISLE_N * Math.PI * 2; return new V3(Math.cos(th) * R, 0, Math.sin(th) * R); });
-const groundMeshes = [];
+// 손이 가리킨 땅은 화면용 삼각형 대신 물리 바닥에 물어본다(훨씬 빠르다)
+const groundMeshes = [new THREE.Object3D()];
+groundMeshes[0].raycast = (rc, out) => {
+  const o = rc.ray.origin, d = rc.ray.direction;
+  const hit = world.castRay(new RAPIER.Ray(o, d), 3000, true, undefined, GROUND_ONLY);
+  if (!hit) return;
+  const t = hit.timeOfImpact ?? hit.toi;
+  out.push({ distance: t, point: o.clone().addScaledVector(d, t), object: groundMeshes[0] });
+};
+function groundNormal(x, z, out = new V3()) { return out.set(groundH(x - 2, z) - groundH(x + 2, z), 4, groundH(x, z - 2) - groundH(x, z + 2)).normalize(); }
+// 같은 재질끼리 한 덩어리로 모으는 그릇
+function bag() {
+  const pos = [], nor = [], uv = [], n = new V3();
+  return {
+    vert(x, y, z, nx, ny, nz, u, v) { pos.push(x, y, z); nor.push(nx, ny, nz); uv.push(u, v); },
+    // 땅 위에 덮는 삼각형: 잘게 나눠 땅의 굴곡을 따라가게 한다. 가장 긴 변부터 반으로 나누므로 옆 삼각형과 틈이 없다.
+    drape(a, b, c, lift, s) {
+      const ab = (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2, bc = (b[0] - c[0]) ** 2 + (b[1] - c[1]) ** 2, ca = (c[0] - a[0]) ** 2 + (c[1] - a[1]) ** 2;
+      const m = Math.max(ab, bc, ca);
+      if (m > 20) {
+        if (m === ab) { const q = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]; this.drape(a, q, c, lift, s); this.drape(q, b, c, lift, s); }
+        else if (m === bc) { const q = [(b[0] + c[0]) / 2, (b[1] + c[1]) / 2]; this.drape(a, b, q, lift, s); this.drape(a, q, c, lift, s); }
+        else { const q = [(c[0] + a[0]) / 2, (c[1] + a[1]) / 2]; this.drape(a, b, q, lift, s); this.drape(q, b, c, lift, s); }
+        return;
+      }
+      const up = (b[1] - a[1]) * (c[0] - a[0]) - (b[0] - a[0]) * (c[1] - a[1]);
+      for (const [x, z] of up > 0 ? [a, b, c] : [a, c, b]) { groundNormal(x, z, n); this.vert(x, groundH(x, z) + lift, z, n.x, n.y, n.z, x / s, z / s); }
+    },
+    area(outer, holes, lift, s) {
+      const v2 = p => p.map(q => new THREE.Vector2(q[0], q[1])), all = [outer, ...holes].flat();
+      for (const [i, j, k] of THREE.ShapeUtils.triangulateShape(v2(outer), holes.map(v2))) this.drape(all[i], all[j], all[k], lift, s);
+    },
+    // 길 위 띠(차선, 횡단보도)
+    ribbon(p, w, lift) {
+      const l = offsetPoly(p, -w / 2), r = offsetPoly(p, w / 2);
+      for (let i = 1; i < p.length; i++) { this.drape(l[i - 1], r[i - 1], l[i], lift, 1); this.drape(r[i - 1], r[i], l[i], lift, 1); }
+    },
+    quad(a, b, c, d, n, uvs) { for (const i of [0, 1, 2, 0, 2, 3]) { const p = [a, b, c, d][i]; this.vert(p[0], p[1], p[2], n[0], n[1], n[2], uvs[i][0], uvs[i][1]); } },
+    mesh(mat) {
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+      g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+      g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+      const m = new THREE.Mesh(g, mat);
+      m.receiveShadow = true;
+      scene.add(m);
+      return m;
+    },
+  };
+}
 {
-  // 도시 바닥(아스팔트)
-  kit.tex.asphalt.repeat.set(CITY_EDGE * 2 / 9, CITY_EDGE * 2 / 9);
-  const city = new THREE.Mesh(new THREE.PlaneGeometry(CITY_EDGE * 2, CITY_EDGE * 2), new THREE.MeshStandardMaterial({ map: kit.tex.asphalt, color: 0xbdbdbd, roughness: 0.95 }));
-  city.rotation.x = -Math.PI / 2;
-  city.receiveShadow = true;
-  scene.add(city);
-  // 바닷가 산책로(도시를 둘러싼 띠)
-  const shape = new THREE.Shape(isleP.map(p => new THREE.Vector2(p.x, -p.z)));
-  const e = CITY_EDGE;
-  shape.holes.push(new THREE.Path([new THREE.Vector2(-e, -e), new THREE.Vector2(e, -e), new THREE.Vector2(e, e), new THREE.Vector2(-e, e)]));
-  const promTex = kit.tex.concrete.clone(); promTex.repeat.set(1 / 6, 1 / 6); promTex.needsUpdate = true;
-  const prom = new THREE.Mesh(new THREE.ShapeGeometry(shape), new THREE.MeshStandardMaterial({ map: promTex, color: 0xe8dfcf, roughness: 0.95 }));
-  prom.rotation.x = -Math.PI / 2;
-  prom.receiveShadow = true;
-  scene.add(prom);
-  // 방파제 벽
-  const wall = [];
-  const wallUv = [];
-  let run = 0;
-  for (let i = 0; i < ISLE_N; i++) {
-    const a = isleP[i], b = isleP[(i + 1) % ISLE_N], len = a.distanceTo(b);
-    const y0 = 0, y1 = SEA_Y - 2;
-    wall.push(a.x, y0, a.z, a.x, y1, a.z, b.x, y0, b.z, b.x, y0, b.z, a.x, y1, a.z, b.x, y1, b.z);
-    wallUv.push(run / 4, 0, run / 4, (y1 - y0) / 4, (run + len) / 4, 0, (run + len) / 4, 0, run / 4, (y1 - y0) / 4, (run + len) / 4, (y1 - y0) / 4);
-    run += len;
+  // 땅 그물을 해안선에 맞춰 잘라 내고, 잘린 자리에는 방파제 벽을 세운다. 물리 바닥도 같은 삼각형을 쓴다.
+  const { N, W, O, hgt, lift } = plan.grid;
+  const land = bag(), wall = bag(), pv = [], pi = [];
+  const P = [];
+  for (let j = 0; j < W; j++) for (let i = 0; i < W; i++) {
+    const x = O + i * CELL, z = O + j * CELL, k = j * W + i;
+    P.push({ x, z, y: hgt[k], c: lift[k], f: plan.isleRadius(x, z) - Math.hypot(x, z) });
   }
-  const wg = new THREE.BufferGeometry();
-  wg.setAttribute('position', new THREE.Float32BufferAttribute(wall, 3));
-  wg.setAttribute('uv', new THREE.Float32BufferAttribute(wallUv, 2));
-  wg.computeVertexNormals();
-  const wallTex = kit.tex.concrete.clone(); wallTex.needsUpdate = true;
-  scene.add(new THREE.Mesh(wg, new THREE.MeshStandardMaterial({ map: wallTex, color: 0x8f8a82, roughness: 1, side: THREE.DoubleSide })));
-  groundMeshes.push(city, prom);
-  // 물리 바닥: 도시는 이음매 없는 판 하나. 산책로는 한 장으로 이어진 삼각형 면(걸을 때 걸리는 이음매가 없게),
-  // 그 아래에 빠른 파편이 뚫고 나가지 않도록 두꺼운 받침을 조금 낮게 깐다.
-  world.createCollider(RAPIER.ColliderDesc.cuboid(CITY_EDGE + 1, 1, CITY_EDGE + 1).setTranslation(0, -1, 0).setCollisionGroups(GR.ground).setFriction(0.9), groundBody);
-  const inner = isleP.map(p => { const k = (CITY_EDGE - 1) / Math.max(Math.abs(p.x), Math.abs(p.z)); return new V3(p.x * k, 0, p.z * k); });
-  const verts = [], idx = [];
-  for (let i = 0; i < ISLE_N; i++) verts.push(inner[i].x, 0, inner[i].z, isleP[i].x, 0, isleP[i].z);
-  for (let i = 0; i < ISLE_N; i++) {
-    const a0 = i * 2, b0 = i * 2 + 1, a1 = ((i + 1) % ISLE_N) * 2, b1 = a1 + 1;
-    idx.push(a0, a1, b0, b0, a1, b1);   // 위를 향하는 면(반시계 각도 순서 기준)
+  const ids = new Map();
+  const vid = p => { const k = p.x.toFixed(3) + ',' + p.z.toFixed(3); let i = ids.get(k); if (i === undefined) { i = pv.length / 3; pv.push(p.x, p.y + p.c, p.z); ids.set(k, i); } return i; };
+  const n = new V3();
+  const tri = (a, b, c) => {
+    if (a.f <= 0 && b.f <= 0 && c.f <= 0) return;
+    const v = [a, b, c], poly = [], edge = [];
+    for (let i = 0; i < 3; i++) {
+      const p = v[i], q = v[(i + 1) % 3];
+      if (p.f > 0) poly.push(p);
+      if ((p.f > 0) !== (q.f > 0)) {
+        const [s, e] = p.f > 0 ? [p, q] : [q, p], t = s.f / (s.f - e.f), mix = k => s[k] + (e[k] - s[k]) * t;
+        const m = { x: mix('x'), y: mix('y'), z: mix('z'), c: mix('c') };
+        poly.push(m); edge.push(m);
+      }
+    }
+    for (let i = 1; i < poly.length - 1; i++) {
+      for (const p of [poly[0], poly[i], poly[i + 1]]) { groundNormal(p.x, p.z, n); land.vert(p.x, p.y, p.z, n.x, n.y, n.z, p.x / 9, p.z / 9); }
+      const t = [vid(poly[0]), vid(poly[i]), vid(poly[i + 1])];
+      if (t[0] !== t[1] && t[1] !== t[2] && t[2] !== t[0]) pi.push(...t);
+    }
+    if (edge.length === 2) {
+      const [p, q] = edge, L = Math.hypot(p.x - q.x, p.z - q.z), y1 = SEA_Y - 2, r = Math.hypot(p.x, p.z) || 1;
+      if (L < 1e-3) return;
+      const u0 = Math.atan2(p.z, p.x) * 78, u1 = u0 + Math.sign(p.x * q.z - p.z * q.x) * L / 4;
+      wall.quad([p.x, p.y + CURB, p.z], [p.x, y1, p.z], [q.x, y1, q.z], [q.x, q.y + CURB, q.z], [p.x / r, 0, p.z / r], [[u0, p.y / 4], [u0, y1 / 4], [u1, y1 / 4], [u1, q.y / 4]]);
+    }
+  };
+  for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
+    const a = P[j * W + i], b = P[j * W + i + 1], c = P[(j + 1) * W + i], d = P[(j + 1) * W + i + 1];
+    tri(a, c, b); tri(b, c, d);
   }
+  land.mesh(new THREE.MeshStandardMaterial({ map: kit.tex.asphalt, color: 0xbdbdbd, roughness: 0.95 }));
+  wall.mesh(new THREE.MeshStandardMaterial({ map: kit.tex.concrete, color: 0x8f8a82, roughness: 1, side: THREE.DoubleSide }));
   const flags = RAPIER.TriMeshFlags ? RAPIER.TriMeshFlags.FIX_INTERNAL_EDGES : undefined;
-  world.createCollider(RAPIER.ColliderDesc.trimesh(new Float32Array(verts), new Uint32Array(idx), flags).setCollisionGroups(GR.ground).setFriction(0.9), groundBody);
-  for (let i = 0; i < ISLE_N; i++) {
-    const a = isleP[i], b = isleP[(i + 1) % ISLE_N], c = inner[i], d = inner[(i + 1) % ISLE_N];
-    const pts = [];
-    for (const q of [a, b, c, d]) pts.push(q.x, -0.4, q.z, q.x, -3, q.z);
-    const cd = RAPIER.ColliderDesc.convexHull(new Float32Array(pts));
-    if (cd) world.createCollider(cd.setCollisionGroups(GR.ground).setFriction(0.9), groundBody);
+  world.createCollider(RAPIER.ColliderDesc.trimesh(new Float32Array(pv), new Uint32Array(pi), flags).setCollisionGroups(GR.ground).setFriction(0.9), groundBody);
+  // 빠른 파편이 얇은 땅을 뚫고 나가지 않도록, 조금 낮게 두꺼운 받침을 깐다
+  const B = 3;
+  for (let j = 0; j + B < W; j += B) for (let i = 0; i + B < W; i += B) {
+    let low = Infinity, f = Infinity;
+    for (let v = 0; v <= B; v++) for (let u = 0; u <= B; u++) { const p = P[(j + v) * W + i + u]; low = Math.min(low, p.y); f = Math.min(f, p.f); }
+    if (f < 0.5) continue;
+    const h = B * CELL / 2;
+    world.createCollider(RAPIER.ColliderDesc.cuboid(h, 4, h).setTranslation(O + i * CELL + h, low - 4.6, O + j * CELL + h).setCollisionGroups(GR.ground).setFriction(0.9), groundBody);
   }
 }
 // 바다: 잔물결(노멀맵)이 흘러가고, 해가 반짝인다
@@ -663,7 +703,7 @@ function promoteLamp(L) {
   for (const m of [lampInst.poles, lampInst.arms, lampInst.heads]) { m.setMatrixAt(L.i, ZERO_M); m.instanceMatrix.needsUpdate = true; }
   const rot = new THREE.Quaternion().setFromAxisAngle(UP, -Math.atan2(L.dz, L.dx));
   const { parts, c } = centerParts(LAMP_PARTS);
-  L.P = createPiece({ parts, off: c.clone(), cuts: [], mats: lampMats, cutIdx: 2, kind: 'lamp', pos: new V3(L.x, BASE_Y, L.z).add(c.clone().applyQuaternion(rot)), rot, breakForce: 9.81 * 250 });
+  L.P = createPiece({ parts, off: c.clone(), cuts: [], mats: lampMats, cutIdx: 2, kind: 'lamp', baseY: L.y, pos: new V3(L.x, L.y, L.z).add(c.clone().applyQuaternion(rot)), rot, breakForce: 9.81 * 250 });
   return L.P;
 }
 function promoteNear(C, R) { for (const L of lamps) if (!L.P && Math.hypot(L.x - C.x, L.z - C.z) < R) promoteLamp(L); }
@@ -688,150 +728,187 @@ function makeTree(x, z, r, y0 = BASE_Y) {
   }
   const cp = centerParts(parts);
   const rot = new THREE.Quaternion().setFromAxisAngle(UP, r() * 6.283);
-  return createPiece({ parts: cp.parts, off: cp.c.clone(), cuts: [], mats: treeMatSets[Math.floor(r() * treeMatSets.length)], cutIdx: 2, kind: 'tree',
+  return createPiece({ parts: cp.parts, off: cp.c.clone(), cuts: [], mats: treeMatSets[Math.floor(r() * treeMatSets.length)], cutIdx: 2, kind: 'tree', baseY: y0,
     pos: new V3(x, y0, z).add(cp.c.clone().applyQuaternion(rot)), rot, breakForce: 9.81 * 400 });
 }
 
 {
-  const walkTex = kit.tex.sidewalk.clone(); walkTex.repeat.set(14, 14);
-  const walkMat = new THREE.MeshStandardMaterial({ map: walkTex, color: 0xd8d4cc, roughness: 0.95 });
-  const curbMat = new THREE.MeshStandardMaterial({ color: 0x77746e, roughness: 1 });
-  const lotTex = kit.tex.concrete.clone(); lotTex.repeat.set(5, 5);
-  const lotMat = new THREE.MeshStandardMaterial({ map: lotTex, color: 0xb0aca4, roughness: 1 });
+  const walkMat = new THREE.MeshStandardMaterial({ map: kit.tex.concrete, color: 0xd2cdc4, roughness: 0.95 });
+  const curbMat = new THREE.MeshStandardMaterial({ color: 0x77746e, roughness: 1, side: THREE.DoubleSide });
+  const lotMat = new THREE.MeshStandardMaterial({ map: kit.tex.concrete, color: 0xb0aca4, roughness: 1 });
   const parkMat = new THREE.MeshStandardMaterial({ color: 0x55744a, roughness: 1 });
-  const size = LOT * LOTS;
+  const promMat = new THREE.MeshStandardMaterial({ map: kit.tex.concrete, color: 0xe8dfcf, roughness: 0.95 });
+  const plinthMat = new THREE.MeshStandardMaterial({ map: kit.tex.concrete, color: 0x9d978c, roughness: 1 });
+  const walk = bag(), curb = bag(), lot = bag(), parks = bag(), prom = bag(), plinth = bag();
   const propBody = world.createRigidBody(RAPIER.RigidBodyDesc.fixed());
-  const lampSpots = [], treeRand = mulberry32(seed + 31);
+  const lampSpots = [], treeRand = mulberry32(seed + 31), prand = mulberry32(seed + 9);
+  const placed = { Prop_Bollard: [], Prop_Planter_Single: [], Prop_ManholeCover: [], Prop_Drain: [] };
   let orig = 0;
-  for (let bx = 0; bx < BLOCKS; bx++) for (let bz = 0; bz < BLOCKS; bz++) {
-    const x0 = -HALF + bx * PITCH + ROAD / 2, z0 = -HALF + bz * PITCH + ROAD / 2;
-    const ccx = x0 + size / 2, ccz = z0 + size / 2;
-    const dist = Math.hypot(ccx, ccz);
-    const park = rand() < 0.05 + dist / HALF * 0.06;
-    const curb = new THREE.Mesh(new THREE.BoxGeometry(size, 0.3, size), curbMat);
-    curb.position.set(ccx, 0, ccz);
-    curb.receiveShadow = true;
-    scene.add(curb);
-    world.createCollider(RAPIER.ColliderDesc.cuboid(size / 2, BASE_Y / 2, size / 2).setTranslation(ccx, BASE_Y / 2, ccz).setCollisionGroups(GR.ground).setFriction(0.9), groundBody);
-    const walk = new THREE.Mesh(new THREE.BoxGeometry(size - 0.5, 0.02, size - 0.5), walkMat);
-    walk.position.set(ccx, BASE_Y + 0.005, ccz);
-    walk.receiveShadow = true;
-    scene.add(walk);
-    const inner = new THREE.Mesh(new THREE.BoxGeometry(size - 7, 0.02, size - 7), park ? parkMat : lotMat);
-    inner.position.set(ccx, BASE_Y + 0.012, ccz);
-    inner.receiveShadow = true;
-    scene.add(inner);
-    for (const t of [6, 21, 36]) lampSpots.push([x0 + t, z0 + size - 0.9, 0, 1], [x0 + t, z0 + 0.9, 0, -1], [x0 + 0.9, z0 + t, -1, 0], [x0 + size - 0.9, z0 + t, 1, 0]);
-    if (park) {
-      for (let t = 0; t < 14; t++) {
-        const tx = x0 + 5 + rand() * (size - 10), tz = z0 + 5 + rand() * (size - 10);
-        makeTree(tx, tz, treeRand, BASE_Y + 0.012);
+  // 연석: 둘레를 따라 도는 낮은 벽. sign은 바깥쪽 방향
+  function curbAround(poly, sign) {
+    for (let i = 0; i < poly.length; i++) {
+      const a = poly[i], b = poly[(i + 1) % poly.length], L = Math.hypot(b[0] - a[0], b[1] - a[1]), n = Math.max(1, Math.ceil(L / 3));
+      if (L < 1e-6) continue;
+      const nx = (b[1] - a[1]) / L * sign, nz = -(b[0] - a[0]) / L * sign;
+      for (let k = 0; k < n; k++) {
+        const x0 = a[0] + (b[0] - a[0]) * k / n, z0 = a[1] + (b[1] - a[1]) * k / n, x1 = a[0] + (b[0] - a[0]) * (k + 1) / n, z1 = a[1] + (b[1] - a[1]) * (k + 1) / n;
+        const y0 = groundH(x0, z0), y1 = groundH(x1, z1);
+        curb.quad([x0, y0 + CURB, z0], [x0, y0 - 0.15, z0], [x1, y1 - 0.15, z1], [x1, y1 + CURB, z1], [nx, 0, nz], [[0, 0], [0, 0], [0, 0], [0, 0]]);
+      }
+    }
+  }
+  // 축대: 비탈에 선 건물의 평평한 기초. 건물이 사라져도 남는다.
+  function addPlinth(B) {
+    const c = Math.cos(B.a), s = Math.sin(B.a), w = B.w / 2 + 0.3, d = B.d / 2 + 0.3, y0 = B.low - 0.6, y1 = B.floor;
+    const at = (p, q) => [B.x + p * c - q * s, B.z + p * s + q * c];
+    const k = [at(-w, -d), at(w, -d), at(w, d), at(-w, d)];
+    for (let i = 0; i < 4; i++) {
+      const a = k[i], b = k[(i + 1) % 4], L = Math.hypot(b[0] - a[0], b[1] - a[1]);
+      plinth.quad([a[0], y0, a[1]], [a[0], y1, a[1]], [b[0], y1, b[1]], [b[0], y0, b[1]], [(b[1] - a[1]) / L, 0, -(b[0] - a[0]) / L], [[0, y0 / 4], [0, y1 / 4], [L / 4, y1 / 4], [L / 4, y0 / 4]]);
+    }
+    plinth.quad([k[0][0], y1, k[0][1]], [k[3][0], y1, k[3][1]], [k[2][0], y1, k[2][1]], [k[1][0], y1, k[1][1]], [0, 1, 0], [[0, 0], [0, d / 2], [w / 2, d / 2], [w / 2, 0]]);
+    const q = new THREE.Quaternion().setFromAxisAngle(UP, -B.a);
+    world.createCollider(RAPIER.ColliderDesc.cuboid(w, (y1 - y0) / 2, d).setTranslation(B.x, (y0 + y1) / 2, B.z).setRotation({ x: q.x, y: q.y, z: q.z, w: q.w }).setCollisionGroups(GR.ground).setFriction(0.9), groundBody);
+  }
+  for (const b of plan.blocks) {
+    curbAround(b.curb, 1);
+    walk.area(b.curb, b.lot ? [b.lot] : [], CURB, 3);
+    if (b.lot) (b.park ? parks : lot).area(b.lot, [], CURB, 7);
+    // 가로등(둘레를 따라, 길 쪽으로 팔을 뻗는다)과 배수구
+    const ring = b.curb.concat([b.curb[0]]), per = polyLen(ring), nl = Math.max(3, Math.round(per / 16));
+    for (let k = 0; k < nl; k++) {
+      const s = (k + 0.5) / nl * per, p = pointAt(ring, s), q = pointAt(ring, Math.min(per, s + 0.5)), L = Math.hypot(q[0] - p[0], q[1] - p[1]) || 1;
+      const dx = (q[1] - p[1]) / L, dz = -(q[0] - p[0]) / L;
+      const at = [p[0] - dx * 0.9, p[1] - dz * 0.9];
+      if (busPlan.clear(at[0], at[1])) lampSpots.push([...at, dx, dz]);   // 정거장 자리는 비운다
+      if (k % 2) { const g = pointAt(ring, s - 4); placed.Prop_Drain.push([g[0] + dx * 0.45, g[1] + dz * 0.45, -Math.atan2(-dx, dz)]); }
+    }
+    if (!b.lot) continue;
+    for (const side of b.sides) {
+      const L = polyLen(side);
+      const on = (s, out) => { const p = pointAt(side, s), q = pointAt(side, Math.min(L, s + 0.5)), o = pointAt(side, Math.min(L, s + 0.5) - 0.5), a = Math.atan2(q[1] - o[1], q[0] - o[0]); return [p[0] + Math.sin(a) * out, p[1] - Math.cos(a) * out, -a]; };
+      if (L > 14) for (const s of [1, 2.4]) placed.Prop_Bollard.push(on(s, 2.5), on(L - s, 2.5));
+      for (let s = 9; s < L - 8; s += 14) if (prand() < 0.6) placed.Prop_Planter_Single.push(on(s, 0.95));
+    }
+    if (b.park) {
+      const spots = [];
+      for (let t = 0, want = Math.min(b.hilltop ? 26 : 18, 4 + b.area / 130); t < 200 && spots.length < want; t++) {
+        const x = b.bb[0] + rand() * (b.bb[2] - b.bb[0]), z = b.bb[1] + rand() * (b.bb[3] - b.bb[1]);
+        if (!inside(b.lot, x, z) || spots.some(p => Math.hypot(p[0] - x, p[1] - z) < 3.5)) continue;
+        spots.push([x, z]);
+        makeTree(x, z, treeRand, groundH(x, z) + CURB);
       }
       continue;
     }
-    const down = Math.exp(-((dist / 170) ** 2));
-    for (let lx = 0; lx < LOTS; lx++) for (let lz = 0; lz < LOTS; lz++) {
-      if (rand() < 0.07) continue;
-      const sx = 1.2 + rand() * 2, sz = 1.2 + rand() * 2;
-      const w = LOT - sx * 2, d = LOT - sz * 2;
-      let floors = 2 + Math.floor(rand() * 4);
-      if (rand() < 0.15 + down * 0.75) floors += Math.floor(down * (6 + rand() ** 2.2 * 46));
+    for (const B of b.builds) {
+      addPlinth(B);
       let pal = Math.floor(rand() * STYLE_N);
-      if (floors > 15 && rand() < 0.6) pal = GLASS;
-      else if (floors <= 15 && pal === GLASS && rand() < 0.7) pal = 0;
-      const h = floors * 3;
-      const hx = w / 2, hy = h / 2, hz = d / 2;
+      if (B.floors > 15 && rand() < 0.6) pal = GLASS;
+      else if (B.floors <= 15 && pal === GLASS && rand() < 0.7) pal = 0;
+      const hx = B.w / 2, hy = B.floors * 1.5, hz = B.d / 2;
       const corners = [];
-      for (const a of [-1, 1]) for (const b of [-1, 1]) for (const c of [-1, 1]) corners.push(new V3(a * hx, b * hy, c * hz));
-      const center = new V3(x0 + lx * LOT + LOT / 2, BASE_Y + hy, z0 + lz * LOT + LOT / 2);
-      createPiece({ hull: hullOf(corners), off: center.clone(), cuts: [], pal, orig: orig++, pos: center, rot: new THREE.Quaternion(), box: new V3(hx, hy, hz) });
+      for (const a of [-1, 1]) for (const c of [-1, 1]) for (const d of [-1, 1]) corners.push(new V3(a * hx, c * hy, d * hz));
+      // off는 건물 기준 좌표: 높이는 1층 바닥이 BASE_Y가 되게 두어 외벽 그림이 층에 맞는다
+      createPiece({ hull: hullOf(corners), off: new V3(B.x, BASE_Y + hy, B.z), cuts: [], pal, orig: orig++, pos: new V3(B.x, B.floor + hy, B.z), baseY: B.floor,
+        rot: new THREE.Quaternion().setFromAxisAngle(UP, -B.a), box: new V3(hx, hy, hz) });
     }
   }
-  // 바닷가 산책로의 나무
+  // 바닷가 산책로와 나무
+  curbAround(plan.promInner, -1);
+  prom.area(plan.promOuter, [plan.promInner], CURB, 6);
   for (let i = 0; i < ISLE_N; i += 3) {
-    const th = i / ISLE_N * Math.PI * 2, dir = new V3(Math.cos(th), 0, Math.sin(th));
-    const sq = CITY_EDGE / Math.max(Math.abs(dir.x), Math.abs(dir.z));
-    const band = isleR[i] - sq;
-    if (band < 14) continue;
-    const p = dir.multiplyScalar(sq + band * (0.4 + treeRand() * 0.2));
-    makeTree(p.x, p.z, treeRand, 0);
+    const th = i / ISLE_N * Math.PI * 2, R = plan.ringR(th) + 6 + 28 * (0.4 + treeRand() * 0.2), x = Math.cos(th) * R, z = Math.sin(th) * R;
+    if (busPlan.clear(x, z)) makeTree(x, z, treeRand, groundH(x, z) + CURB);
   }
+  walk.mesh(walkMat); curb.mesh(curbMat); lot.mesh(lotMat); parks.mesh(parkMat); prom.mesh(promMat);
+  plinth.mesh(plinthMat).castShadow = true;
   // 가로등(평소엔 한꺼번에 그리고, 충돌 상자만 따로 둔다)
   const mtx = new THREE.Matrix4(), q = new THREE.Quaternion(), one = new V3(1, 1, 1);
   lampInst.poles = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.09, 0.14, 7, 8), poleMat, lampSpots.length);
   lampInst.arms = new THREE.InstancedMesh(new THREE.BoxGeometry(1.7, 0.1, 0.1), poleMat, lampSpots.length);
   lampInst.heads = new THREE.InstancedMesh(new THREE.BoxGeometry(0.7, 0.16, 0.32), lampMat, lampSpots.length);
   lampSpots.forEach(([x, z, dx, dz], i) => {
-    const rot = q.setFromAxisAngle(UP, -Math.atan2(dz, dx));
-    lampInst.poles.setMatrixAt(i, mtx.compose(new V3(x, BASE_Y + 3.5, z), new THREE.Quaternion(), one));
-    lampInst.arms.setMatrixAt(i, mtx.compose(new V3(x + dx * 0.8, BASE_Y + 6.9, z + dz * 0.8), rot, one));
-    lampInst.heads.setMatrixAt(i, mtx.compose(new V3(x + dx * 1.5, BASE_Y + 6.8, z + dz * 1.5), rot, one));
-    const collider = world.createCollider(RAPIER.ColliderDesc.cuboid(0.15, 3.6, 0.15).setTranslation(x, BASE_Y + 3.6, z).setCollisionGroups(GR.body)
+    const rot = q.setFromAxisAngle(UP, -Math.atan2(dz, dx)), y = groundH(x, z) + CURB;
+    lampInst.poles.setMatrixAt(i, mtx.compose(new V3(x, y + 3.5, z), new THREE.Quaternion(), one));
+    lampInst.arms.setMatrixAt(i, mtx.compose(new V3(x + dx * 0.8, y + 6.9, z + dz * 0.8), rot, one));
+    lampInst.heads.setMatrixAt(i, mtx.compose(new V3(x + dx * 1.5, y + 6.8, z + dz * 1.5), rot, one));
+    const collider = world.createCollider(RAPIER.ColliderDesc.cuboid(0.15, 3.6, 0.15).setTranslation(x, y + 3.6, z).setCollisionGroups(GR.body)
       .setActiveEvents(RAPIER.ActiveEvents.CONTACT_FORCE_EVENTS).setContactForceEventThreshold(9.81 * 250), propBody);
-    const L = { i, x, z, dx, dz, P: null, collider };
+    const L = { i, x, y, z, dx, dz, P: null, collider };
     lamps.push(L);
     lampByCollider.set(collider.handle, L);
   });
   for (const m of [lampInst.poles, lampInst.arms, lampInst.heads]) { m.castShadow = true; scene.add(m); }
-  // 차선
-  const dashes = [];
-  for (let k = 0; k <= BLOCKS; k++) {
-    const c = -HALF + k * PITCH;
-    for (let t = -HALF + 3; t < HALF; t += 6) {
-      const m = ((t + HALF) % PITCH + PITCH) % PITCH;
-      if (m < ROAD / 2 + 5 || m > PITCH - ROAD / 2 - 5) continue;
-      dashes.push([t, c, 0], [c, t, 1]);
-    }
+  // 차선과 횡단보도: 길을 따라 휘고 비탈을 따라 기운다
+  const dashes = bag(), stripes = bag();
+  for (const e of plan.edges.keys()) {
+    const E = plan.edges[e], s1 = E.len - plan.half[e * 2 + 1].trim - 5;
+    for (let s = plan.half[e * 2].trim + 5; s + 3 < s1; s += 6) dashes.ribbon(slicePoly(E.pts, s, s + 3), 0.15, 0.02);
+    const g = pointAt(E.pts, E.len * (0.3 + prand() * 0.4)), g2 = pointAt(E.pts, E.len * 0.5), k = (prand() < 0.5 ? 1 : -1) * E.w / 4, a = Math.atan2(g2[1] - g[1], g2[0] - g[0]);
+    placed.Prop_ManholeCover.push([g[0] - Math.sin(a) * k, g[1] + Math.cos(a) * k, prand() * 6]);
   }
-  const dashMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(3, 0.02, 0.15), new THREE.MeshStandardMaterial({ color: 0xe8e2c8, roughness: 0.8 }), dashes.length);
-  dashes.forEach(([x, z, vert], i) => dashMesh.setMatrixAt(i, mtx.compose(new V3(x, 0.012, z), vert ? q.setFromAxisAngle(UP, Math.PI / 2) : new THREE.Quaternion(), one)));
-  dashMesh.receiveShadow = true;
-  scene.add(dashMesh);
-  // 횡단보도: 교차로마다 네 방향
-  const stripes = [];
-  for (let i = 0; i <= BLOCKS; i++) for (let j = 0; j <= BLOCKS; j++) {
-    const cx = -HALF + i * PITCH, cz = -HALF + j * PITCH;
-    for (let s = -5.4; s <= 5.41; s += 1.2) {
-      for (const sg of [-1, 1]) {
-        stripes.push([cx + sg * (ROAD / 2 + 2), cz + s, 0], [cx + s, cz + sg * (ROAD / 2 + 2), 1]);
-      }
-    }
+  for (const h of plan.half) {
+    const c = slicePoly(h.pts, h.trim + 0.4, h.trim + 3.4);
+    for (let o = -h.e.w / 2 + 1.1; o <= h.e.w / 2 - 1; o += 1.2) stripes.ribbon(offsetPoly(c, o), 0.55, 0.02);
   }
-  const stripeMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(3, 0.02, 0.55), new THREE.MeshStandardMaterial({ color: 0xe9e6dc, roughness: 0.85 }), stripes.length);
-  stripes.forEach(([x, z, rot], i) => stripeMesh.setMatrixAt(i, mtx.compose(new V3(x, 0.013, z), rot ? q.setFromAxisAngle(UP, Math.PI / 2) : new THREE.Quaternion(), one)));
-  stripeMesh.receiveShadow = true;
-  scene.add(stripeMesh);
+  const paint = c => new THREE.MeshStandardMaterial({ color: c, roughness: 0.85, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
+  dashes.mesh(paint(0xe8e2c8)); stripes.mesh(paint(0xe9e6dc));
+  for (const k of ['Prop_Bollard', 'Prop_Planter_Single']) placed[k] = placed[k].filter(([x, z]) => busPlan.clear(x, z));
   // 키트 소품: 인도 모서리 볼라드, 인도 화분, 차도 맨홀, 연석 배수구
-  const placed = { Prop_Bollard: [], Prop_Planter_Single: [], Prop_ManholeCover: [], Prop_Drain: [] };
-  const prand = mulberry32(seed + 9);
-  const sz = LOT * LOTS;
-  for (let bx = 0; bx < BLOCKS; bx++) for (let bz = 0; bz < BLOCKS; bz++) {
-    const x0 = -HALF + bx * PITCH + ROAD / 2, z0 = -HALF + bz * PITCH + ROAD / 2;
-    for (const [cx, cz] of [[x0, z0], [x0 + sz, z0], [x0, z0 + sz], [x0 + sz, z0 + sz]]) {
-      const ix = cx === x0 ? 1 : -1, iz = cz === z0 ? 1 : -1;
-      placed.Prop_Bollard.push([cx + ix * 0.6, cz + iz * 2.2, 0], [cx + ix * 2.2, cz + iz * 0.6, 0], [cx + ix * 0.6, cz + iz * 3.6, 0], [cx + ix * 3.6, cz + iz * 0.6, 0]);
-    }
-    for (const t of [13.5, 28.5]) {
-      if (prand() < 0.6) placed.Prop_Planter_Single.push([x0 + t, z0 + 1.9, 0]);
-      if (prand() < 0.6) placed.Prop_Planter_Single.push([x0 + t, z0 + sz - 1.9, 0]);
-      if (prand() < 0.6) placed.Prop_Planter_Single.push([x0 + 1.9, z0 + t, Math.PI / 2]);
-      if (prand() < 0.6) placed.Prop_Planter_Single.push([x0 + sz - 1.9, z0 + t, Math.PI / 2]);
-    }
-    placed.Prop_ManholeCover.push([x0 + sz / 2 + (prand() - 0.5) * 20, z0 - ROAD / 2 + (prand() < 0.5 ? 3.5 : 10.5), prand() * 6]);
-    placed.Prop_ManholeCover.push([x0 - ROAD / 2 + (prand() < 0.5 ? 3.5 : 10.5), z0 + sz / 2 + (prand() - 0.5) * 20, prand() * 6]);
-    for (const t of [10, 32]) placed.Prop_Drain.push([x0 + t, z0 - 0.45, 0], [x0 - 0.45, z0 + t, Math.PI / 2]);
-  }
-  const yOf = { Prop_Bollard: BASE_Y, Prop_Planter_Single: BASE_Y, Prop_ManholeCover: 0.015, Prop_Drain: 0.012 };
+  const liftOf = { Prop_Bollard: CURB, Prop_Planter_Single: CURB, Prop_ManholeCover: 0.015, Prop_Drain: 0.012 };
+  const tilt = new THREE.Quaternion();
   for (const [name, list] of Object.entries(placed)) {
+    const stand = name === 'Prop_Bollard' || name === 'Prop_Planter_Single';
     for (const part of kit.props[name]) {
       const im = new THREE.InstancedMesh(part.geometry, part.material, list.length);
-      list.forEach(([x, z, r], i) => im.setMatrixAt(i, mtx.compose(new V3(x, yOf[name], z), new THREE.Quaternion().setFromAxisAngle(UP, r), one)));
-      im.castShadow = name === 'Prop_Bollard' || name === 'Prop_Planter_Single';
+      list.forEach(([x, z, r], i) => {
+        q.setFromAxisAngle(UP, r);
+        if (!stand) q.premultiply(tilt.setFromUnitVectors(UP, groundNormal(x, z)));
+        im.setMatrixAt(i, mtx.compose(new V3(x, groundH(x, z) + liftOf[name], z), q, one));
+      });
+      im.castShadow = stand;
       im.receiveShadow = true;
       scene.add(im);
     }
-    if (name === 'Prop_Bollard') for (const [x, z] of list) world.createCollider(RAPIER.ColliderDesc.cuboid(0.12, 0.5, 0.12).setTranslation(x, BASE_Y + 0.5, z).setCollisionGroups(GR.prop), propBody);
-    if (name === 'Prop_Planter_Single') for (const [x, z, r] of list) world.createCollider(RAPIER.ColliderDesc.cuboid(0.95, 0.35, 0.95).setTranslation(x, BASE_Y + 0.35, z).setCollisionGroups(GR.prop), propBody);
+    if (stand) for (const [x, z, r] of list) {
+      const [w, h] = name === 'Prop_Bollard' ? [0.12, 0.5] : [0.95, 0.35];
+      q.setFromAxisAngle(UP, r);
+      world.createCollider(RAPIER.ColliderDesc.cuboid(w, h, w).setTranslation(x, groundH(x, z) + CURB + h, z).setRotation({ x: q.x, y: q.y, z: q.z, w: q.w }).setCollisionGroups(GR.prop), propBody);
+    }
+  }
+}
+
+// ---------- 버스 정거장: 표지판과 쉼터 한 벌이 한 덩어리(베이고 구겨지고 날아간다) ----------
+const KFONT = '"IBM Plex Sans KR","Malgun Gothic",sans-serif', hex = c => '#' + c.toString(16).padStart(6, '0');
+function label(w, h, draw) {
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  draw(c.getContext('2d'), w, h);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4;
+  return new THREE.MeshBasicMaterial({ map: t });
+}
+{
+  const mats = [new THREE.MeshStandardMaterial({ color: 0x4a5258, roughness: 0.5, metalness: 0.4 }), new THREE.MeshStandardMaterial({ color: 0xa9c4cf, roughness: 0.1, transparent: true, opacity: 0.3, depthWrite: false }),
+    metalCut, new THREE.MeshStandardMaterial({ color: 0x8a6443, roughness: 0.9 })];
+  const add = (m, ...b) => ({ hull: boxHull(...b), side: m, top: m, uv: 'obj' });
+  // x: 버스가 가는 방향, z: 연석에서 인도 안쪽
+  const shape = centerParts([add(0, -0.04, 0, 0.46, 0.04, 2.9, 0.54), add(0, -0.45, 2.2, 0.47, 0.45, 2.95, 0.53),
+    add(0, -7, 0, 2.82, -6.9, 2.5, 2.92), add(0, -2.1, 0, 2.82, -2, 2.5, 2.92), add(0, -7.2, 2.5, 1.45, -1.8, 2.6, 3), add(1, -6.9, 0.3, 2.85, -2.1, 2.4, 2.89), add(1, -7, 0.3, 1.9, -6.96, 2.4, 2.82),
+    add(3, -6.2, 0.45, 2.35, -2.8, 0.53, 2.75), add(0, -6, 0, 2.5, -5.9, 0.45, 2.6), add(0, -3.1, 0, 2.5, -3, 0.45, 2.6)]);
+  for (const st of busPlan.stops) {
+    const rot = new THREE.Quaternion().setFromAxisAngle(UP, -st.a), c0 = Math.cos(st.a), s0 = Math.sin(st.a);
+    // 비탈에서 낮은 쪽 기둥이 뜨지 않게 가장 낮은 발에 맞춘다
+    const low = Math.min(...[[-7, 2.9], [-2, 2.9], [0, 0.5]].map(([u, v]) => groundH(st.x + u * c0 - v * s0, st.z + u * s0 + v * c0) + CURB));
+    st.P = createPiece({ parts: shape.parts, off: shape.c.clone(), cuts: [], mats, cutIdx: 2, kind: 'stop', baseY: low, pos: new V3(st.x, low, st.z).add(shape.c.clone().applyQuaternion(rot)), rot, breakForce: 9.81 * 900 });
+    const cols = st.routes.map(n => busPlan.routes.find(R => R.no === n));
+    const sign = label(256, 214, (g, w, h) => {
+      g.fillStyle = '#f4f6f4'; g.fillRect(0, 0, w, h); g.fillStyle = hex(cols[0].color); g.fillRect(0, 0, w, 74);
+      g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillStyle = '#fff'; g.font = `700 40px ${KFONT}`; g.fillText('버스정류장', w / 2, 39, 236);
+      g.fillStyle = '#161a1c'; g.font = `700 44px ${KFONT}`; g.fillText(st.name, w / 2, 112, 240);
+      cols.forEach((R, i) => { const x = w / 2 + (i - (cols.length - 1) / 2) * 96; g.fillStyle = hex(R.color); g.fillRect(x - 42, 148, 84, 48); g.fillStyle = '#fff'; g.font = `700 36px ${KFONT}`; g.fillText(R.no, x, 174); });
+    });
+    const roof = label(512, 64, (g, w, h) => { g.fillStyle = '#23292d'; g.fillRect(0, 0, w, h); g.fillStyle = '#fff'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.font = `700 42px ${KFONT}`; g.fillText(st.name, w / 2, h / 2 + 3, 480); });
+    const stick = (w, h, mat, x, yy, z, ry) => { const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), mat); m.position.set(x - shape.c.x, yy - shape.c.y, z - shape.c.z); m.rotation.y = ry; st.P.mesh.add(m); };
+    stick(0.88, 0.73, sign, 0, 2.575, 0.46, Math.PI); stick(0.88, 0.73, sign, 0, 2.575, 0.54, 0); stick(2.4, 0.3, roof, -4.5, 2.6, 1.44, Math.PI);
   }
 }
 
@@ -866,29 +943,39 @@ function carParts(suv) {
   return parts;
 }
 const CAR_SHAPES = [carParts(false), carParts(true)].map(centerParts);
-const LANE = 3.5, STOP = ROAD / 2 + 1;
-const DIRS = [new V3(1, 0, 0), new V3(-1, 0, 0), new V3(0, 0, 1), new V3(0, 0, -1)];
-const nodePos = (i, j) => new V3(-HALF + i * PITCH, 0, -HALF + j * PITCH);
 const rightOf = d => new V3(-d.z, 0, d.x);
-const inGrid = (i, j) => i >= 0 && i <= BLOCKS && j >= 0 && j <= BLOCKS;
-const laneIn = (i, j, d) => nodePos(i, j).addScaledVector(d, -STOP).addScaledVector(rightOf(d), LANE);    // 교차로에 들어서는 곳
-const laneOut = (i, j, d) => nodePos(i, j).addScaledVector(d, STOP).addScaledVector(rightOf(d), LANE);    // 교차로를 빠져나간 곳
+// 구간마다 오른쪽 차선의 길(교차로에서 물러난 만큼 양끝을 뺀다)
+const laneCache = new Map();
+function laneOf(h) {
+  let p = laneCache.get(h.i);
+  if (!p) {
+    const o = offsetPoly(h.pts, h.e.w / 4);
+    p = slicePoly(o, h.trim, polyLen(o) - plan.half[h.i ^ 1].trim).map(([x, z]) => new V3(x, 0, z));
+    laneCache.set(h.i, p);
+  }
+  return p;
+}
+const dirAt = (a, b) => b.clone().sub(a).normalize();
 const carRand = mulberry32(seed + 21);
-// 지금 향하는 교차로에서 다음 길을 고르고, 회전 곡선과 다음 직선을 이어 붙인다
+// 지금 향하는 교차로에서 다음 길을 고르고, 회전 곡선과 다음 차선을 이어 붙인다
 function extendPath(car) {
-  const d1 = car.dir;
-  const opts = DIRS.filter(d => !(d.x === -d1.x && d.z === -d1.z) && inGrid(car.ni + d.x, car.nj + d.z));
-  const w = opts.map(d => (d.equals(d1) ? 2.2 : 1));                      // 직진을 조금 더 자주
-  let pick = carRand() * w.reduce((a, b) => a + b, 0), d2 = opts[0];
-  for (let k = 0; k < opts.length; k++) { pick -= w[k]; if (pick <= 0) { d2 = opts[k]; break; } }
-  const pin = laneIn(car.ni, car.nj, d1), pout = laneOut(car.ni, car.nj, d2);
-  const ctrl = d2.equals(d1) ? pin.clone().lerp(pout, 0.5) : nodePos(car.ni, car.nj).addScaledVector(rightOf(d1), LANE).addScaledVector(rightOf(d2), LANE);
+  const lane = laneOf(car.h), pin = lane[lane.length - 1], d1 = dirAt(lane[lane.length - 2], pin);
+  const all = plan.nodes[car.h.to].out.map(i => plan.half[i]);
+  const opts = all.length > 1 ? all.filter(h => h.i !== (car.h.i ^ 1)) : all;
+  const w = opts.map(h => { const p = laneOf(h); return dirAt(p[0], p[1]).dot(d1) > 0.8 ? 2.2 : 1; });                      // 직진을 조금 더 자주
+  let pick = carRand() * w.reduce((a, b) => a + b, 0), h2 = opts[0];
+  for (let k = 0; k < opts.length; k++) { pick -= w[k]; if (pick <= 0) { h2 = opts[k]; break; } }
+  const next = laneOf(h2), pout = next[0], d2 = dirAt(pout, next[1]);
+  // 회전 곡선의 꺾이는 점: 두 차선을 늘여 만나는 곳
+  const den = d1.x * d2.z - d1.z * d2.x, gap = pout.clone().sub(pin);
+  const t1 = Math.abs(den) > 0.25 ? (gap.x * d2.z - gap.z * d2.x) / den : -1;
+  const ctrl = t1 > 0 && t1 < gap.length() * 1.2 ? pin.clone().addScaledVector(d1, t1) : pin.clone().lerp(pout, 0.5);
   for (let k = 1; k <= 8; k++) {
     const t = k / 8;
     car.pts.push(pin.clone().multiplyScalar((1 - t) ** 2).addScaledVector(ctrl, 2 * (1 - t) * t).addScaledVector(pout, t * t));
   }
-  car.ni += d2.x; car.nj += d2.z; car.dir = d2.clone();
-  car.pts.push(laneIn(car.ni, car.nj, d2));
+  car.pts.push(...next.slice(1));
+  car.h = h2;
 }
 function pathPoint(car, ahead) {
   let k = car.k, u = car.u + ahead;
@@ -905,21 +992,27 @@ function carSees(col) {
   const P = byCollider.get(col.handle);
   return !!P && (P.dynamic || P.kinematic);   // 길 위에 굴러다니는 것, 다른 차, 사람만 신경 쓴다
 }
+// 비탈에 선 차: 앞뒤 바퀴 높이로 차 높이와 기울기를 정한다
+const _p = new THREE.Quaternion(), Z_AXIS = new V3(0, 0, 1);
+function carPose(p, fwd, q) {
+  const a = groundH(p.x + fwd.x * 1.4, p.z + fwd.z * 1.4), b = groundH(p.x - fwd.x * 1.4, p.z - fwd.z * 1.4);
+  q.setFromAxisAngle(UP, Math.atan2(-fwd.z, fwd.x)).multiply(_p.setFromAxisAngle(Z_AXIS, Math.atan2(a - b, 2.8)));
+  return (a + b) / 2;
+}
 function spawnCars(n) {
   const start = player.body.translation();
   let guard = 0;
   while (cars.length < n && guard++ < n * 30) {
-    const i = Math.floor(carRand() * (BLOCKS + 1)), j = Math.floor(carRand() * (BLOCKS + 1));
-    const d = DIRS[Math.floor(carRand() * 4)];
-    if (!inGrid(i + d.x, j + d.z)) continue;
-    const a = laneOut(i, j, d), along = carRand() * (PITCH - 2 * STOP - 6);
-    const p = a.clone().addScaledVector(d, along);
-    if (Math.hypot(p.x - start.x, p.z - start.z) < 30 || cars.some(c => c.pos.distanceTo(p) < 14)) continue;
+    const h = plan.half[Math.floor(carRand() * plan.half.length)], lane = laneOf(h);
+    let len = 0; for (let k = 1; k < lane.length; k++) len += lane[k].distanceTo(lane[k - 1]);
+    const along = carRand() * Math.max(0, len - 6), path = { pts: lane.slice(), k: 0, u: along };
+    const p = pathPoint(path, 0);
+    if (Math.hypot(p.x - start.x, p.z - start.z) < 30 || cars.some(c => c.pos.distanceTo(p) < 14) || buses.some(b => Math.hypot(b.o.x - p.x, b.o.z - p.z) < 16)) continue;
     const shape = CAR_SHAPES[carRand() < 0.3 ? 1 : 0];
-    const yaw = Math.atan2(-d.z, d.x), rot = new THREE.Quaternion().setFromAxisAngle(UP, yaw);
+    const dir = dirAt(p, pathPoint(path, 2)), rot = new THREE.Quaternion(), y = carPose(p, dir, rot);
     const mats = [paintMats[Math.floor(carRand() * paintMats.length)], carGlass, carTire, carCut, carHead, carTail];
-    const P = createPiece({ parts: shape.parts, off: shape.c.clone(), cuts: [], mats, cutIdx: 3, kind: 'car', pos: p.clone().add(shape.c.clone().applyQuaternion(rot)), rot, kinematic: true, breakForce: 400 });
-    const car = { P, c: shape.c.clone(), pts: [a, laneIn(i + d.x, j + d.z, d)], k: 0, u: along, ni: i + d.x, nj: j + d.z, dir: d.clone(),
+    const P = createPiece({ parts: shape.parts, off: shape.c.clone(), cuts: [], mats, cutIdx: 3, kind: 'car', pos: p.clone().setY(y).add(shape.c.clone().applyQuaternion(rot)), rot, kinematic: true, breakForce: 400 });
+    const car = { P, c: shape.c.clone(), pts: path.pts, k: 0, u: along, h, dir,
       speed: 0, cruise: 8 + carRand() * 4.5, vel: new V3(), pos: p, free: Infinity, blocked: 0, tick: cars.length, dead: false };
     P.car = car;
     cars.push(car);
@@ -937,13 +1030,15 @@ function updateCars(dt) {
     if (fwd.lengthSq() < 1e-6) fwd.copy(car.dir); else fwd.normalize();
     // 앞을 본다: 길을 따라 조금 앞(곡선이면 그 방향)과 똑바로 앞
     if ((car.tick++ & 3) === 0) {
-      const look = 6 + car.speed * 1.6, front = p.clone().addScaledVector(fwd, 2.3).setY(0.75);
-      const chordT = pathPoint(car, 9).setY(0.75), chord = chordT.sub(front);
+      const look = 6 + car.speed * 1.6, front = p.clone().addScaledVector(fwd, 2.3);
+      front.y = groundH(front.x, front.z) + 0.75;
+      const chordT = pathPoint(car, 9); chordT.y = groundH(chordT.x, chordT.z) + 0.75;
+      const chord = chordT.sub(front), flat = fwd.clone().setY((groundH(front.x + fwd.x * 5, front.z + fwd.z * 5) + 0.75 - front.y) / 5).normalize();
       const cl = chord.length(); chord.normalize();
       let free = Infinity;
       const ignoreCars = car.blocked > 3;
-      const pred = col => (ignoreCars && byCollider.get(col.handle)?.kinematic ? false : carSees(col));
-      for (const [dir, len] of [[chord, cl], [fwd, chord.dot(fwd) > 0.985 ? look : 0]]) {
+      const pred = col => (ignoreCars && byCollider.get(col.handle)?.kinematic && !byCollider.get(col.handle).car?.route ? false : carSees(col));
+      for (const [dir, len] of [[chord, cl], [flat, chord.dot(flat) > 0.985 ? look : 0]]) {
         if (len <= 0) continue;
         for (const lat of [0, 0.8, -0.8]) {
           const o = front.clone().addScaledVector(rightOf(dir), lat);
@@ -966,15 +1061,298 @@ function updateCars(dt) {
     if (car.k > 24) { car.pts.splice(0, car.k); car.k = 0; }
     const np = pathPoint(car, 0);
     car.pos.copy(np);
-    car.vel.copy(fwd).multiplyScalar(car.speed);
-    _q.setFromAxisAngle(UP, Math.atan2(-fwd.z, fwd.x));
-    const bp = np.clone().add(car.c.clone().applyQuaternion(_q));
+    const gy = carPose(np, fwd, _q);
+    car.vel.set(1, 0, 0).applyQuaternion(_q).multiplyScalar(car.speed);
+    const bp = np.clone().setY(gy).add(car.c.clone().applyQuaternion(_q));
     P.body.setNextKinematicTranslation(bp);
     P.body.setNextKinematicRotation({ x: _q.x, y: _q.y, z: _q.z, w: _q.w });
     P.mesh.position.copy(bp); P.mesh.quaternion.copy(_q);
     // 땅이 갈라진 곳에 들어서면 그대로 빠진다
     if (cracks.length && overGap(np.x, np.z, 0.4)) makeDynamic(P, car.vel.clone());
   }
+}
+
+// ---------- 시내버스: 정해진 노선을 돌며, 정거장에 사람이 있거나 벨이 눌리면 선다 ----------
+const buses = [];
+const BUS_FLOOR = 0.5, REAR_AXLE = -3, WHEELBASE = 5.6;
+const BUS_DOORS = [[3.35, 4.65], [-0.9, 0.5]];             // 앞문, 뒷문(차 앞쪽이 +x, 오른쪽이 +z)
+const busGlass = new THREE.MeshStandardMaterial({ color: 0x9fb8c4, roughness: 0.08, metalness: 0.2, transparent: true, opacity: 0.22, depthWrite: false });
+const busInner = new THREE.MeshStandardMaterial({ color: 0xb9bec2, roughness: 0.8 });
+const busPole = new THREE.MeshStandardMaterial({ color: 0xe2b52c, roughness: 0.4 });
+const busSeat = new THREE.MeshStandardMaterial({ color: 0x2f5f9a, roughness: 0.9 });
+const busLamp = new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xfff4dc, emissiveIntensity: 0.9 });
+const busSkin = new THREE.MeshStandardMaterial({ color: 0xd9a884, roughness: 0.9 });
+const doorMat = new THREE.MeshStandardMaterial({ color: 0x33424c, roughness: 0.2, metalness: 0.3, transparent: true, opacity: 0.55 });
+// 재질 번호: 0 차체 1 유리 2 검정 3 단면 4 전조등 5 후미등 6 내장 7 손잡이 기둥 8 좌석 9 벨 10 실내등 11 살색
+function busParts() {
+  const out = [], add = (m, ...b) => out.push({ hull: boxHull(...b), side: m, top: m, uv: 'obj' });
+  add(6, -5.2, 0.3, -1.22, 5.2, BUS_FLOOR, 1.22);
+  add(0, -5.2, 2.75, -1.25, 5.2, 2.98, 1.25);
+  add(0, -5.2, 0.3, -1.25, 5.2, 1.3, -1.19); add(1, -5.1, 1.3, -1.24, 5.1, 2.35, -1.21); add(0, -5.2, 2.35, -1.25, 5.2, 2.75, -1.19);
+  for (const [a, b] of [[-5.2, -0.9], [0.5, 3.35], [4.65, 5.2]]) { add(0, a, 0.3, 1.19, b, 1.3, 1.25); add(1, a, 1.3, 1.21, b, 2.35, 1.24); }
+  add(0, -5.2, 2.35, 1.19, 5.2, 2.75, 1.25);
+  for (const x of [-5.16, -3.4, -1.7, 0.9, 3.2, 5.16]) add(2, x - 0.04, 1.3, -1.25, x + 0.04, 2.35, -1.18);
+  for (const x of [-5.16, -3.4, -0.94, 0.54, 3.31, 5.16]) add(2, x - 0.04, 1.3, 1.18, x + 0.04, 2.35, 1.25);
+  add(0, 5.14, 0.3, -1.19, 5.2, 1.1, 1.19); add(1, 5.15, 1.1, -1.19, 5.18, 2.45, 1.19); add(0, 5.14, 2.45, -1.19, 5.2, 2.75, 1.19);
+  add(0, -5.2, 0.3, -1.19, -5.14, 1.5, 1.19); add(1, -5.18, 1.5, -1.19, -5.15, 2.35, 1.19); add(0, -5.2, 2.35, -1.19, -5.14, 2.75, 1.19);
+  for (const x of [REAR_AXLE, REAR_AXLE + WHEELBASE]) for (const s of [-1, 1]) {
+    const pts = []; for (let k = 0; k < 12; k++) { const a = k / 12 * Math.PI * 2; for (const z of [0.98, 1.28]) pts.push(new V3(x + Math.cos(a) * 0.47, 0.47 + Math.sin(a) * 0.47, s * z)); }
+    out.push({ hull: hullOf(pts), side: 2, top: 2, uv: 'obj' });
+    add(6, x - 0.5, BUS_FLOOR, s > 0 ? 0.72 : -1.19, x + 0.5, 0.98, s > 0 ? 1.19 : -0.72);
+  }
+  for (const s of [-1, 1]) { add(4, 5.2, 0.65, s * 0.9 - 0.2, 5.24, 0.85, s * 0.9 + 0.2); add(5, -5.24, 0.8, s * 1.0 - 0.12, -5.2, 1.2, s * 1.0 + 0.12); }
+  for (const z of [-0.8, 0.8]) for (const x of z < 0 ? [-4.5, -3.5, -2.5, -1.5, 1.1, 2.1] : [-4.5, -3.5, -2.5, -1.5, 1.2, 2.2]) {
+    add(8, x - 0.22, 0.98, z - 0.24, x + 0.2, 1.08, z + 0.24); add(8, x - 0.28, 1.08, z - 0.24, x - 0.2, 1.72, z + 0.24);
+    if (Math.abs(x - REAR_AXLE) > 0.7 && Math.abs(x - REAR_AXLE - WHEELBASE) > 0.6) add(6, x - 0.12, BUS_FLOOR, z - 0.12, x + 0.12, 0.98, z + 0.12);
+  }
+  for (const [x, z] of [[-1.05, 0.62], [0.65, 0.62], [3.2, 0.62], [-2.0, -0.52], [0.75, -0.52], [-4.0, 0.52]]) {
+    out.push({ hull: shiftHull(prismHull(0.022, 0.022, 2.25, 6, BUS_FLOOR), new V3(-x, 0, -z)), side: 7, top: 7, uv: 'obj' });
+    add(9, x - 0.03, 1.74, z - 0.034, x + 0.03, 1.82, z + 0.034);      // 하차벨
+  }
+  add(10, -4.6, 2.71, -0.5, 4.2, 2.75, -0.38); add(10, -4.6, 2.71, 0.38, 4.2, 2.75, 0.5);
+  // 기사님과 운전석
+  add(6, 3.15, BUS_FLOOR, -1.19, 3.2, 1.75, -0.25); add(8, 3.5, 0.95, -1.0, 3.95, 1.05, -0.5); add(8, 3.42, 1.05, -1.0, 3.5, 1.7, -0.5);
+  add(2, 3.55, 1.05, -0.97, 3.82, 1.62, -0.53); add(11, 3.6, 1.66, -0.85, 3.8, 1.92, -0.65); add(2, 4.75, 1.0, -1.15, 5.12, 1.25, 1.1);
+  return out;
+}
+const BUS_SHAPE = centerParts(busParts());
+const doorGeo = new THREE.BoxGeometry(0.64, 2.0, 0.04), mod = (a, n) => ((a % n) + n) % n;
+function spawnBuses() {
+  const start = player.body.translation();
+  for (const R of busPlan.routes) {
+    const n = R.no === '7' ? 4 : 3, paint = new THREE.MeshStandardMaterial({ color: R.color, roughness: 0.35, metalness: 0.15 });
+    const front = label(512, 80, (g, w, h) => { g.fillStyle = '#0b0d0c'; g.fillRect(0, 0, w, h); g.fillStyle = '#ffb02e'; g.textBaseline = 'middle'; g.font = `700 58px ${KFONT}`; g.fillText(R.no, 24, h / 2 + 3); g.font = `600 42px ${KFONT}`; g.fillText(R.no === '7' ? '해안순환' : '도심 ↔ 언덕', 170, h / 2 + 3, 330); });
+    const side = label(128, 64, (g, w, h) => { g.fillStyle = '#fff'; g.fillRect(0, 0, w, h); g.fillStyle = hex(R.color); g.textAlign = 'center'; g.textBaseline = 'middle'; g.font = `700 50px ${KFONT}`; g.fillText(R.no, w / 2, h / 2 + 3); });
+    for (let i = 0; i < n; i++) {
+      let s = R.len * i / n;
+      for (let k = 0; k < 10; k++) { const p = R.at(s); if (Math.hypot(p[0] - start.x, p[1] - start.z) > 35) break; s += 15; }
+      const bell = new THREE.MeshStandardMaterial({ color: 0xb01414, emissive: 0xff1a1a, emissiveIntensity: 0 });
+      const c = BUS_SHAPE.c, b = { route: R, s, speed: 0, cruise: 9.5 + carRand(), vel: new V3(), dead: false, yaw: 0, q: new THREE.Quaternion(), o: new V3(), fwd: new V3(1, 0, 0), right: new V3(0, 0, 1),
+        state: 'drive', doors: [0, 0], want: [false, false], target: null, served: null, since: 0, bell: false, bellMat: bell, free: Infinity, blocked: 0, tick: buses.length, t: 0, idle: 0, lastD: null, boarded: null, left: null };
+      busPose(b);
+      const P = createPiece({ parts: BUS_SHAPE.parts, off: c.clone(), cuts: [], mats: [paint, busGlass, carTire, carCut, carHead, carTail, busInner, busPole, busSeat, bell, busLamp, busSkin], cutIdx: 3, kind: 'bus',
+        pos: b.o.clone().add(c.clone().applyQuaternion(b.q)), rot: b.q, kinematic: true, breakForce: 4000 });
+      P.car = b; b.P = P;
+      const stick = (geo, mat, x, y, z, ry) => { const m = new THREE.Mesh(geo, mat); m.position.set(x - c.x, y - c.y, z - c.z); m.rotation.y = ry; P.mesh.add(m); return m; };
+      stick(new THREE.PlaneGeometry(1.9, 0.28), front, 5.215, 2.6, 0, Math.PI / 2);
+      stick(new THREE.PlaneGeometry(0.9, 0.28), side, -5.215, 2.55, 0, -Math.PI / 2);
+      stick(new THREE.PlaneGeometry(0.7, 0.32), side, 2.8, 2.55, 1.262, 0);
+      b.leaves = BUS_DOORS.map(([x0, x1]) => [-1, 1].map(sg => { const m = stick(doorGeo.clone(), doorMat, (x0 + x1) / 2 + sg * 0.325, 1.32, 1.22, 0); m.userData = { x: m.position.x, z: m.position.z, sg }; return m; }));
+      buses.push(b);
+    }
+  }
+}
+// 앞뒤 바퀴 축이 모두 노선 위에 놓이게 차를 앉힌다
+function busPose(b) {
+  const r = b.route.at(b.s), f = b.route.at(b.s + WHEELBASE), hr = groundH(r[0], r[1]), hf = groundH(f[0], f[1]);
+  b.fwd.set(f[0] - r[0], 0, f[1] - r[1]).normalize(); b.right.set(-b.fwd.z, 0, b.fwd.x);
+  b.yaw = Math.atan2(-b.fwd.z, b.fwd.x);
+  b.q.setFromAxisAngle(UP, b.yaw).multiply(_p.setFromAxisAngle(Z_AXIS, Math.atan2(hf - hr, WHEELBASE)));
+  b.o.set(r[0], hr, r[1]).sub(new V3(REAR_AXLE, 0, 0).applyQuaternion(b.q));
+}
+// 버스 기준 좌표(x 앞, z 오른쪽)
+function busLocal(b, p) { const dx = p.x - b.o.x, dz = p.z - b.o.z; return { x: dx * b.fwd.x + dz * b.fwd.z, z: dx * b.right.x + dz * b.right.z }; }
+const stopAlive = st => !!st.P && !st.P.dynamic && pieces.includes(st.P);
+function atStop(st) {
+  if (player.dead || player.aboard || onTitle() || opening.active) return false;
+  const p = player.body.translation(), l = busPlan.local(st, p.x, p.z);
+  return l.along > -12 && l.along < 5 && l.out > -0.6 && l.out < 7;
+}
+function nextStop(b) {
+  let best = null;
+  for (const e of b.route.stops) {
+    if (e.stop === b.served || !stopAlive(e.stop)) continue;
+    const gap = mod(e.s - DOOR_AHEAD - b.s, b.route.len);
+    if (!best || gap < best.gap) best = { ...e, gap };
+  }
+  return best;
+}
+function busLook(b) {
+  const f = b.route.at(b.s + WHEELBASE), front = new V3(f[0], 0, f[1]).addScaledVector(b.fwd, 2.7);
+  front.y = groundH(front.x, front.z) + 0.8;
+  // 인도에 서 있는 사람은 지나쳐도 된다: 노선에서 차 반 폭 안에 있을 때만 막힌 것으로 본다
+  const p = player.body.translation();
+  let near = Infinity;
+  for (let s = 6; s < 34; s += 1) { const q = b.route.at(b.s + s); near = Math.min(near, Math.hypot(q[0] - p.x, q[1] - p.z)); }
+  const pred = col => {
+    if (col.handle === player.collider.handle) return near < 1.5;
+    if (b.blocked > 4 && byCollider.get(col.handle)?.kinematic) return false;
+    return carSees(col);
+  };
+  let free = Infinity;
+  const c = b.route.at(b.s + WHEELBASE + 13), chord = new V3(c[0], groundH(c[0], c[1]) + 0.8, c[1]).sub(front), cl = chord.length(); chord.normalize();
+  const flat = b.fwd.clone().setY((groundH(front.x + b.fwd.x * 5, front.z + b.fwd.z * 5) + 0.8 - front.y) / 5).normalize();
+  for (const [dir, len] of [[chord, cl], [flat, chord.dot(flat) > 0.985 ? 8 + b.speed * 2 : 3]]) for (const lat of [0, 1.05, -1.05]) {
+    const hit = world.castRay(new RAPIER.Ray(front.clone().addScaledVector(rightOf(dir), lat), dir), len, true, undefined, RAY_GROUPS, undefined, b.P.body, pred);
+    if (hit) free = Math.min(free, hit.timeOfImpact ?? hit.toi);
+  }
+  b.free = free;
+}
+function updateBuses(dt) {
+  if (dt <= 0) return;
+  for (let n = buses.length - 1; n >= 0; n--) {
+    const b = buses[n], P = b.P;
+    if (b.dead || P.dynamic || !pieces.includes(P)) { buses.splice(n, 1); continue; }
+    const mine = player.aboard === b;
+    if (b.state === 'drive') driveBus(b, dt, mine);
+    else if (b.state === 'open') waitBus(b, dt, mine);
+    else if (b.doors[0] <= 0 && b.doors[1] <= 0) { b.state = 'drive'; b.served = b.target; b.target = null; b.since = 0; }
+    b.doors.forEach((d, i) => {
+      const e = clamp(d + (b.want[i] ? dt : -dt) / 0.9, 0, 1);
+      if (e === d) return;
+      b.doors[i] = e;
+      for (const m of b.leaves[i]) { m.position.x = m.userData.x + m.userData.sg * 0.6 * e; m.position.z = m.userData.z + 0.07 * Math.min(1, e * 5); }
+    });
+    busPose(b);
+    b.vel.set(1, 0, 0).applyQuaternion(b.q).multiplyScalar(b.speed);
+    const bp = b.o.clone().add(BUS_SHAPE.c.clone().applyQuaternion(b.q));
+    P.body.setNextKinematicTranslation(bp);
+    P.body.setNextKinematicRotation({ x: b.q.x, y: b.q.y, z: b.q.z, w: b.q.w });
+    P.mesh.position.copy(bp); P.mesh.quaternion.copy(b.q);
+    if (cracks.length && [-3.5, 0, 3.5].some(k => overGap(b.o.x + b.fwd.x * k, b.o.z + b.fwd.z * k, 0.3))) makeDynamic(P, b.vel.clone());
+  }
+}
+function driveBus(b, dt, mine) {
+  if ((b.tick++ & 3) === 0) busLook(b);
+  if (b.served && b.since > 25) b.served = null;
+  const nx = nextStop(b);
+  if (nx && nx.gap < 80) {
+    const want = mine ? b.bell : atStop(nx.stop);
+    if (b.target && b.target !== nx.stop) b.target = null;
+    if (!b.target && want && nx.gap > b.speed * b.speed / 8 - 0.3) b.target = nx.stop;    // 이미 너무 가까우면 다음 정거장에서
+    else if (b.target && !want && nx.gap > 10) b.target = null;
+  } else b.target = null;
+  // 굽은 길에서는 천천히
+  const dirOf = s => { const p = b.route.at(s), q = b.route.at(s + 3); return Math.atan2(q[1] - p[1], q[0] - p[0]); };
+  const turn = Math.abs(angleDiff(dirOf(b.s + 14), dirOf(b.s + 5)));
+  let v = Math.min(b.cruise * (1 - 0.6 * clamp((turn - 0.15) / 0.7, 0, 1)), b.free < 3 ? 0 : (b.free - 3) * 1.1);
+  if (b.target) v = Math.min(v, Math.max(0.35, Math.sqrt(2 * 2.2 * nx.gap)));
+  b.speed += clamp(v - b.speed, -8 * dt, 1.9 * dt);
+  if (b.speed < 0.3 && v === 0) b.blocked += dt; else b.blocked = Math.max(0, b.blocked - dt * 2);
+  if (b.blocked > 6) b.blocked = 0;
+  let go = b.speed * dt;
+  if (b.target && nx.gap <= go + 0.05) {
+    go = nx.gap; b.speed = 0; b.state = 'open'; b.t = b.idle = 0; b.lastD = b.boarded = b.left = null;
+    b.want = [true, mine]; b.bell = false; b.bellMat.emissiveIntensity = 0;
+    sfx.busDoor(b.P.mesh.position, true);
+  }
+  b.s = mod(b.s + go, b.route.len); b.since += go;
+}
+function waitBus(b, dt, mine) {
+  b.t += dt;
+  const near = atStop(b.target);
+  if (b.left !== null) b.idle = b.t - b.left > 1.5 ? 99 : 0;
+  else if (b.boarded !== null) b.idle = b.t - b.boarded > 1.1 ? 99 : 0;
+  else if (mine) b.idle = b.t > 10 ? 99 : 0;                                  // 벨을 눌러 놓고 안 내려도 마냥 기다리진 않는다
+  else {
+    // 탈 기미: 앞문 쪽으로 다가오는가
+    const l = busLocal(b, player.body.translation()), d = Math.hypot(l.x - 4, l.z - 1.6), closing = b.lastD !== null && (b.lastD - d) / dt > 0.6;
+    b.lastD = d;
+    if (closing && near) b.idle = Math.max(0, b.idle - dt * 2); else b.idle += dt * (!near ? 3 : d < 2 ? 0.6 : 1);
+    if (b.t > 25) b.idle = 99;
+  }
+  if (b.idle > 5 && b.t > 1.5) {
+    b.state = 'close'; b.want = [false, false]; sfx.busDoor(b.P.mesh.position, false);
+    if (near && b.boarded === null && b.left === null) toast('버스가 그냥 떠난다');
+  }
+}
+function ringBell() {
+  const b = player.aboard;
+  if (!b || b.state !== 'drive' || b.bell) return;
+  b.bell = true; b.bellMat.emissiveIntensity = 1.6;
+  sfx.busBell();
+}
+// ---------- 타고 내리기: 타고 있는 동안은 버스 안 좌표로 움직인다 ----------
+function tryBoard(mv) {
+  if (mv.x * mv.x + mv.z * mv.z < 1e-8) return false;
+  const p = player.body.translation();
+  for (const b of buses) {
+    if (b.state !== 'open') continue;
+    const l = busLocal(b, p);
+    if (l.z < 0.9 || l.z > 1.85 || Math.abs(p.y - b.o.y) > 2 || mv.x * b.right.x + mv.z * b.right.z > -0.25 * Math.hypot(mv.x, mv.z)) continue;
+    const i = BUS_DOORS.findIndex(([x0, x1], k) => b.doors[k] > 0.8 && l.x > x0 - 0.1 && l.x < x1 + 0.1);
+    if (i < 0) continue;
+    player.aboard = b; player.seat = { x: clamp(l.x, BUS_DOORS[i][0] + 0.25, BUS_DOORS[i][1] - 0.25), z: 0.95, y: 0, vy: 0, yaw: b.yaw };
+    player.ease.copy(camera.position); player.easing = true; player.easeOff = null;
+    player.collider.setEnabled(false); player.grounded = false; player.vy = 0; player.np = null;
+    b.boarded = b.t; b.left = null; b.said = null;
+    sfx.busBeep(b.P.mesh.position);
+    toast(`${b.route.no}번 버스를 탔다 — 내리려면 E 키로 벨`);
+    return true;
+  }
+  return false;
+}
+function leaveBus(spot) {
+  const b = player.aboard;
+  player.aboard = null;
+  player.collider.setEnabled(true);
+  player.vy = 0; player.np = null;
+  if (!spot) return;
+  const t = { x: spot.x, y: surfaceY(spot.x, spot.z) + 0.9, z: spot.z };
+  player.body.setTranslation(t, true); player.body.setNextKinematicTranslation(t);
+  player.ease.copy(camera.position); player.easing = true; player.easeOff = null;
+  camera.position.set(t.x, t.y + EYE_OFF, t.z);
+  b.left = b.t;
+}
+const BUS_ROOM = [[-4.3, 3.1, -0.4, 0.4], [2.9, 4.5, -0.05, 1.0], [-0.75, 0.35, -0.95, 1.0]];   // 통로, 앞문 앞, 뒷문 앞
+const inRoom = (x, z) => BUS_ROOM.some(([a, b, c, d]) => x >= a && x <= b && z >= c && z <= d);
+function rideBus(dt) {
+  const b = player.aboard;
+  if (!b) return;
+  if (b.dead || b.P.dynamic || !pieces.includes(b.P)) { leaveBus(null); return; }      // 버스가 부서졌다: 이제부터는 그냥 물리
+  const s = player.seat;
+  baseYaw += angleDiff(b.yaw, s.yaw); s.yaw = b.yaw;
+  if (!paused) {
+    const mv = walkDir();
+    if (mv.lengthSq() > 0) {
+      mv.multiplyScalar((running() ? 4 : 2.6) * dt);
+      const dx = mv.dot(b.fwd), dz = mv.dot(b.right);
+      if (inRoom(s.x + dx, s.z)) s.x += dx;
+      if (inRoom(s.x, s.z + dz)) s.z += dz;
+      else if (dz > 0 && s.z > 0.85 && b.state === 'open') {
+        const i = BUS_DOORS.findIndex(([x0, x1], k) => b.doors[k] > 0.8 && s.x > x0 && s.x < x1);
+        if (i >= 0) { leaveBus(b.o.clone().addScaledVector(b.fwd, s.x).addScaledVector(b.right, 1.95)); return; }
+      }
+    }
+    if (mode === 'move' && keys.has('Space') && s.y === 0) s.vy = 2.6;
+    s.vy -= 12 * dt; s.y = clamp(s.y + s.vy * dt, 0, 0.35); if (s.y === 0) s.vy = 0;
+  }
+  const p = new V3(s.x, BUS_FLOOR + 0.86 + s.y, s.z).applyQuaternion(b.q).add(b.o);
+  player.body.setNextKinematicTranslation(p);
+  camera.position.set(p.x, p.y + EYE_OFF, p.z);
+  camera.rotation.y = baseYaw + head.yawOff;
+}
+// 타고 내리는 순간 시점이 툭 끊기지 않게 잠깐 이어 준다
+function easeCamera(dt) {
+  if (!player.easing) return;
+  if (!player.easeOff) player.easeOff = player.ease.clone().sub(camera.position);
+  player.easeOff.multiplyScalar(Math.exp(-9 * dt));
+  camera.position.add(player.easeOff);
+  if (player.easeOff.length() < 0.01) { player.easing = false; player.easeOff = null; }
+}
+function angleDiff(a, b) { return Math.atan2(Math.sin(a - b), Math.cos(a - b)); }
+// 버스 안내판: 타고 있으면 이번 정류장과 벨, 정거장에 서 있으면 도착 예정
+let busHudAt = 0;
+function busHud(now) {
+  if (now - busHudAt < 200) return;
+  busHudAt = now;
+  const el = $('bus'), b = player.aboard;
+  let html = '';
+  const chip = R => `<b style="background:${hex(R.color)}">${R.no}</b>`;
+  if (player.dead || onTitle() || opening.active) html = '';
+  else if (b) {
+    const nx = b.state === 'drive' ? nextStop(b) : null, name = nx ? nx.stop.name : b.target?.name;
+    if (nx && b.said !== nx.stop && nx.gap < 70) { b.said = nx.stop; toast(`이번 정류장은 ${name}입니다`); }
+    html = `${chip(b.route)}<span>${b.state === 'drive' ? '이번 정류장' : '정차'}<strong>${name || '-'}</strong></span><i class="${b.bell ? 'on' : ''}">${b.bell ? '정차합니다' : b.state === 'open' ? '문이 열렸습니다' : '<kbd>E</kbd> 하차벨'}</i>`;
+  } else {
+    const st = busPlan.stops.find(q => stopAlive(q) && atStop(q));
+    if (st) html = `<span>정류장<strong>${st.name}</strong></span>` + busPlan.routes.filter(R => st.routes.includes(R.no)).map(R => {
+      const at = R.stops.find(e => e.stop === st).s - DOOR_AHEAD, here = buses.find(q => q.route === R && q.target === st && q.state !== 'drive');
+      const d = Math.min(...buses.filter(q => q.route === R && q.served !== st).map(q => mod(at - q.s, R.len)));
+      return `${chip(R)}<span>${here ? (here.state === 'open' ? '도착 — 앞문으로 타세요' : '출발합니다') : !Number.isFinite(d) ? '운행 종료' : d < 45 ? '잠시 후 도착' : `약 ${Math.ceil(d / 8 / 5) * 5}초 후`}</span>`;
+    }).join('');
+  }
+  if (el.dataset.h !== html) { el.dataset.h = html; el.innerHTML = html; el.classList.toggle('on', !!html); }
 }
 
 // ---------- 먼지 / 흔들림 ----------
@@ -1040,7 +1418,7 @@ function spawnDebris(x, y, z, n, spread, up = 6) {
 function dustRing(x, z, R, n) {
   for (let k = 0; k < n; k++) {
     const a = Math.random() * Math.PI * 2, sp = 5 + Math.random() * 9;
-    dustP.spawn(x + Math.cos(a) * R * 0.6, 0.6 + Math.random() * 2.5, z + Math.sin(a) * R * 0.6, Math.cos(a) * sp, Math.random() * 1.5, Math.sin(a) * sp, 4 + Math.random() * 4);
+    dustP.spawn(x + Math.cos(a) * R * 0.6, groundH(x, z) + 0.6 + Math.random() * 2.5, z + Math.sin(a) * R * 0.6, Math.cos(a) * sp, Math.random() * 1.5, Math.sin(a) * sp, 4 + Math.random() * 4);
   }
 }
 function spawnDust(x, y, z, n, spread) {
@@ -1063,8 +1441,8 @@ const raycaster = new THREE.Raycaster();
 function rayDir(ndc) { return new V3(ndc.x, ndc.y, 0.5).unproject(camera).sub(camera.position).normalize(); }
 function groundPoint(ndc) {
   raycaster.setFromCamera(new THREE.Vector2(ndc.x, ndc.y), camera);
-  const hit = raycaster.intersectObjects(getMeshes(), false)[0];
-  if (hit) return new V3(hit.point.x, 0, hit.point.z);
+  const hit = raycaster.intersectObjects(aimMeshes(), false)[0];
+  if (hit) return hit.point.clone();
   const d = raycaster.ray.direction;
   if (d.y < -0.01) { const t = -camera.position.y / d.y; return camera.position.clone().addScaledVector(d, t).setY(0); }
   return camera.position.clone().addScaledVector(new V3(d.x, 0, d.z).normalize(), 150).setY(0);
@@ -1088,6 +1466,7 @@ function distSeg(px, pz, a, b) {
   return { d: Math.hypot(px - (a.x + abx * u), pz - (a.z + abz * u)), qx: a.x + abx * u, qz: a.z + abz * u };
 }
 function crack(P0, F, s) {
+  P0 = P0.clone().setY(0);
   const L = 40 + 200 * s, n = Math.ceil(L / 5), speed = 60 + 100 * s;
   const perp = new V3(-F.z, 0, F.x);
   const pts = [];
@@ -1108,20 +1487,28 @@ function crack(P0, F, s) {
     for (const sg of segs) {
       if (sg.on || t < sg.at) continue;
       sg.on = true;
-      const len = sg.a.distanceTo(sg.b) + 0.8, ang = -Math.atan2(sg.b.z - sg.a.z, sg.b.x - sg.a.x);
+      const len = sg.a.distanceTo(sg.b) + 0.8;
       const mx = (sg.a.x + sg.b.x) / 2, mz = (sg.a.z + sg.b.z) / 2;
-      const m = new THREE.Mesh(new THREE.BoxGeometry(len, 0.05, sg.hw * 2), crackMat);
-      m.position.set(mx, 0.2, mz); m.rotation.y = ang;
-      scene.add(m);
-      const sp = new V3(-(sg.b.z - sg.a.z), 0, sg.b.x - sg.a.x).normalize();
-      const rot = new THREE.Quaternion().setFromAxisAngle(UP, ang);
-      for (const side of [-1, 1]) {
-        const c = new V3(mx, -15, mz).addScaledVector(sp, side * (sg.hw + 20));
-        world.createCollider(RAPIER.ColliderDesc.cuboid(len / 2 + 0.6, 15, 20).setTranslation(c.x, c.y, c.z)
-          .setRotation({ x: rot.x, y: rot.y, z: rot.z, w: rot.w }).setCollisionGroups(GR.lip).setFriction(0.9), lipBody);
+      if (!onIsland(mx, mz)) continue;                       // 바다는 갈라지지 않는다
+      const sp = new V3(-(sg.b.z - sg.a.z), 0, sg.b.x - sg.a.x).normalize(), al = new V3(sp.z, 0, -sp.x);
+      const at = (u, v) => new V3(mx + al.x * u + sp.x * v, 0, mz + al.z * u + sp.z * v);
+      // 갈라진 틈: 땅의 굴곡을 따라 덮는 검은 띠
+      const geo = new THREE.PlaneGeometry(1, 1, 4, 6), gp = geo.attributes.position;
+      for (let i = 0; i < gp.count; i++) { const q = at(gp.getX(i) * len, -gp.getY(i) * sg.hw * 2); gp.setXYZ(i, q.x, surfaceY(q.x, q.z) + 0.2, q.z); }
+      geo.computeBoundingSphere();
+      scene.add(new THREE.Mesh(geo, crackMat));
+      // 틈 가장자리: 비탈을 따라가는 기둥들
+      const W = [0, 3, 8, 14, 21];
+      for (const side of [-1, 1]) for (let k = 0; k < W.length - 1; k++) {
+        const v0 = side * (sg.hw + W[k]), v1 = side * (sg.hw + W[k + 1]), mid = at(0, (v0 + v1) / 2);
+        if (!onIsland(mid.x, mid.z)) continue;
+        const pts = [];
+        for (const u of [-len / 2 - 0.6, len / 2 + 0.6]) for (const v of [v0, v1]) { const q = at(u, v); pts.push(q.x, groundH(q.x, q.z) + 0.05, q.z, q.x, -30, q.z); }
+        const cd = RAPIER.ColliderDesc.convexHull(new Float32Array(pts));
+        if (cd) world.createCollider(cd.setCollisionGroups(GR.lip).setFriction(0.9), lipBody);
       }
       C.segs.push(sg);
-      spawnDust(mx, 0.5, mz, 6, 4);
+      spawnDust(mx, groundH(mx, mz) + 0.5, mz, 6, 4);
       // 틈 근처 건물은 기초가 끊어진다
       const reach = 4 + 10 * s;
       promoteNear({ x: mx, z: mz }, sg.hw + reach + 2);
@@ -1145,14 +1532,16 @@ function overGap(x, z, extra) {
 
 function ringFx(P, R, color, inward) {
   const m = new THREE.Mesh(new THREE.RingGeometry(0.85, 1, 64), new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.9, side: THREE.DoubleSide, blending: THREE.AdditiveBlending, depthWrite: false }));
-  m.rotation.x = -Math.PI / 2;
-  m.position.set(P.x, 0.6, P.z);
+  m.frustumCulled = false;
+  const gp = m.geometry.attributes.position, unit = Float32Array.from(gp.array);
   scene.add(m);
   let t = 0;
   fx.push(dt => {
     t += dt;
     const p = t / 0.6;
-    m.scale.setScalar(1 + R * (inward ? 1 - Math.min(1, p) : Math.min(1, p)));
+    const k = 1 + R * (inward ? 1 - Math.min(1, p) : Math.min(1, p));
+    for (let i = 0; i < gp.count; i++) { const x = P.x + unit[i * 3] * k, z = P.z + unit[i * 3 + 1] * k; gp.setXYZ(i, x, groundH(x, z) + 0.6, z); }   // 비탈을 타고 퍼진다
+    gp.needsUpdate = true;
     m.material.opacity = 0.9 * (1 - p);
     if (p >= 1) { scene.remove(m); m.geometry.dispose(); m.material.dispose(); return false; }
     return true;
@@ -1163,7 +1552,7 @@ function later(sec, fn) { let t = 0; fx.push(dt => { t += dt; if (t >= sec) { fn
 // 손이 가리킨 곳: 맞은 조각과 그 지점
 function aimAt(ndc, promote = true) {
   raycaster.setFromCamera(new THREE.Vector2(ndc.x, ndc.y), camera);
-  const hit = raycaster.intersectObjects([...getMeshes(), lampInst.poles, lampInst.heads], false)[0];
+  const hit = raycaster.intersectObjects([...aimMeshes(), lampInst.poles, lampInst.heads], false)[0];
   if (hit && hit.object.userData.P) return { P: hit.object.userData.P, point: hit.point.clone() };
   if (hit && (hit.object === lampInst.poles || hit.object === lampInst.heads)) {
     const L = lamps[hit.instanceId];
@@ -1173,6 +1562,7 @@ function aimAt(ndc, promote = true) {
   let best = null, bd = 0.035;
   const q = new V3();
   for (const P of pieces) {
+    if (player.aboard?.P === P) continue;
     q.copy(P.mesh.position).project(camera);
     if (q.z > 1) continue;
     const d = Math.hypot(q.x - ndc.x, q.y - ndc.y);
@@ -1246,7 +1636,7 @@ function crumplePiece(P, F, k) {
   P.mesh.geometry = geo;
   P.mesh.material = mats;
   for (const ch of [...P.mesh.children]) P.mesh.remove(ch);
-  spawnDust(P.mesh.position.x, 1, P.mesh.position.z, 14, P.r * 2);
+  spawnDust(P.mesh.position.x, groundH(P.mesh.position.x, P.mesh.position.z) + 1, P.mesh.position.z, 14, P.r * 2);
   let t = 0;
   const dur = 0.9 + size.y / 120;
   fx.push(dt => {
@@ -1255,7 +1645,7 @@ function crumplePiece(P, F, k) {
     for (let i = 0; i < pos.array.length; i++) pos.array[i] = from[i] + (to[i] - from[i]) * e;
     pos.needsUpdate = true;
     geo.computeVertexNormals();
-    if (Math.random() < 0.3) spawnDust(P.mesh.position.x, 1 + Math.random() * size.y * (1 - 0.6 * k), P.mesh.position.z, 2, P.r);
+    if (Math.random() < 0.3) spawnDust(P.mesh.position.x, groundH(P.mesh.position.x, P.mesh.position.z) + 1 + Math.random() * size.y * (1 - 0.6 * k), P.mesh.position.z, 2, P.r);
     if (p < 1) return true;
     // 다 구겨진 모양으로 물리 몸체를 바꾼다
     if (!pieces.includes(P)) return false;
@@ -1308,7 +1698,7 @@ function crumpleParts(P, F, k) {
   P.mesh.geometry.dispose();
   P.mesh.geometry = geo;
   for (const ch of [...P.mesh.children]) P.mesh.remove(ch);
-  spawnDust(P.mesh.position.x, 1, P.mesh.position.z, 5, Math.max(1, P.r));
+  spawnDust(P.mesh.position.x, groundH(P.mesh.position.x, P.mesh.position.z) + 1, P.mesh.position.z, 5, Math.max(1, P.r));
   let t = 0;
   const dur = 0.5 + size.y / 40;
   fx.push(dt => {
@@ -1345,7 +1735,7 @@ function cutPoints(pts, n, p) {
 }
 function explode(A, B, s) {
   const { P: hitP, point } = aimAt(A);
-  const center = hitP ? hitP.mesh.position.clone() : point.clone().setY(3);
+  const center = hitP ? hitP.mesh.position.clone() : point.clone().setY(point.y + 3);
   if (hitP) {
     const bb = new THREE.Box3().setFromObject(hitP.mesh);
     center.y = clamp(point.y, bb.min.y + 2, bb.max.y - 2);
@@ -1473,7 +1863,7 @@ function shockwave(C, F, s) {
   const R = 12 + 42 * s;
   promoteNear(C, R);
   ringFx(C, R, 0x8fe9ff);
-  spawnDust(C.x, 1, C.z, 40, 10);
+  spawnDust(C.x, C.y + 1, C.z, 40, 10);
   addShake(0.6 + s, C);
   for (const P of pieces.slice()) {
     const dx = P.mesh.position.x - C.x, dz = P.mesh.position.z - C.z, dd = Math.hypot(dx, dz);
@@ -1495,7 +1885,7 @@ function levitate(C, s) {
     const f = 1 - dd / R;
     later(dd / 60, () => {
       if (!pieces.includes(P)) return;
-      spawnDust(P.mesh.position.x, 1, P.mesh.position.z, 8, P.r);
+      spawnDust(P.mesh.position.x, groundH(P.mesh.position.x, P.mesh.position.z) + 1, P.mesh.position.z, 8, P.r);
       makeDynamic(P, new V3((Math.random() - 0.5) * 2, 6 + 14 * s * f + Math.random() * 3, (Math.random() - 0.5) * 2), randAxis(0.1 + 0.4 * Math.random()));
       P.floatT = 1.2 + Math.random() * 1.3 + s;
       P.body.setGravityScale(0, true);
@@ -1523,7 +1913,7 @@ function crush(C, s) {
   const R = 12 + 36 * s;
   promoteNear(C, R);
   ringFx(C, R, 0xff9b6b, true);
-  spawnDust(C.x, 1, C.z, 40, 12);
+  spawnDust(C.x, C.y + 1, C.z, 40, 12);
   addShake(0.8 + s, C);
   for (const P of pieces.slice()) {
     const dx = C.x - P.mesh.position.x, dz = C.z - P.mesh.position.z, dd = Math.hypot(dx, dz);
@@ -1588,8 +1978,9 @@ function logLine(what, effName, n, extra, side) {
 // ---------- 플레이어 (걷기, 충돌, 죽음) ----------
 const EYE_OFF = 0.75;
 const player = {
-  body: world.createRigidBody(RAPIER.RigidBodyDesc.kinematicPositionBased().setTranslation(-HALF + 4 * PITCH, 0.9, HALF - 10)),
+  body: world.createRigidBody(RAPIER.RigidBodyDesc.kinematicPositionBased().setTranslation(plan.start.x, groundH(plan.start.x, plan.start.z) + 1.1, plan.start.z)),
   vy: 0, grounded: false, dead: false, gap: false, deadT: 0,
+  np: null, aboard: null, seat: null, ease: new V3(), easing: false, easeOff: null,
 };
 player.collider = world.createCollider(RAPIER.ColliderDesc.capsule(0.55, 0.3).setCollisionGroups(GR.player), player.body);
 const cc = world.createCharacterController(0.02);
@@ -1597,7 +1988,9 @@ cc.enableAutostep(0.45, 0.2, true);
 cc.enableSnapToGround(0.3);
 cc.setApplyImpulsesToDynamicBodies(true);
 cc.setMaxSlopeClimbAngle(50 * Math.PI / 180);
-spawnCars(46);
+baseYaw = plan.start.yaw;
+spawnBuses();
+spawnCars(36);
 
 function die(msg) {
   if (player.dead) return;
@@ -1610,6 +2003,18 @@ function die(msg) {
   setTimeout(() => $('dead').classList.add('on'), 900);
   document.exitPointerLock?.();
 }
+const WALK = 6, RUN = 11.5, JUMP = 7.2;
+const running = () => keys.has('ShiftLeft') || keys.has('ShiftRight');
+function walkDir() {
+  const mv = new V3();
+  if (mode !== 'move') return mv;
+  const fwd = new V3(-Math.sin(baseYaw), 0, -Math.cos(baseYaw)), right = new V3(-fwd.z, 0, fwd.x);
+  if (keys.has('KeyW')) mv.add(fwd);
+  if (keys.has('KeyS')) mv.sub(fwd);
+  if (keys.has('KeyD')) mv.add(right);
+  if (keys.has('KeyA')) mv.sub(right);
+  return mv.lengthSq() > 0 ? mv.normalize() : mv;
+}
 function updatePlayer(dt) {
   const p = player.body.translation();
   if (player.dead) {
@@ -1617,29 +2022,26 @@ function updatePlayer(dt) {
     camera.position.set(p.x, p.y + EYE_OFF - Math.min(1.2, player.deadT * 2), p.z);
     return;
   }
+  if (player.aboard) return;                                 // 버스 안: rideBus가 맡는다
   const gap = overGap(p.x, p.z, -0.2);
   if (gap !== player.gap) { player.gap = gap; player.collider.setCollisionGroups(gap ? GR.playerGap : GR.player); }
-  const mv = new V3();
-  if (mode === 'move') {
-    const fwd = new V3(-Math.sin(baseYaw), 0, -Math.cos(baseYaw)), right = new V3(-fwd.z, 0, fwd.x);
-    if (keys.has('KeyW')) mv.add(fwd);
-    if (keys.has('KeyS')) mv.sub(fwd);
-    if (keys.has('KeyD')) mv.add(right);
-    if (keys.has('KeyA')) mv.sub(right);
-    if (mv.lengthSq() > 0) mv.normalize().multiplyScalar((keys.has('ShiftLeft') || keys.has('ShiftRight') ? 9 : 4.5) * dt);
-    if (keys.has('Space') && player.grounded) { player.vy = 5.2; player.grounded = false; }
-  }
+  const mv = walkDir().multiplyScalar((running() ? RUN : WALK) * dt);
+  if (tryBoard(mv)) return;
+  if (mode === 'move' && keys.has('Space') && player.grounded) { player.vy = JUMP; player.grounded = false; }
   player.vy -= 20 * dt;
   mv.y = player.vy * dt;
+  // 물리는 1/60초마다만 나아간다. 화면이 더 자주 그려지면 아직 반영되지 않은 움직임을 이어서 더한다(안 그러면 그만큼 느려진다)
+  if (player.np) { const c = new V3(player.np.x - p.x, player.np.y - p.y, player.np.z - p.z); if (c.lengthSq() < 4) mv.add(c); }
   cc.computeColliderMovement(player.collider, mv, undefined, player.gap ? GR.playerGap : GR.player);
   const m = cc.computedMovement();
   player.grounded = cc.computedGrounded();
   if (player.grounded && player.vy < 0) player.vy = 0;
   const np = { x: p.x + m.x, y: p.y + m.y, z: p.z + m.z };
+  player.np = np;
   player.body.setNextKinematicTranslation(np);
   camera.position.set(np.x, np.y + EYE_OFF, np.z);
   if (np.y < SEA_Y + 0.6 && !onIsland(np.x, np.z)) die('바다에 빠졌다');
-  else if (np.y < -4) die('균열 속으로 떨어졌다');
+  else if (onIsland(np.x, np.z) && np.y < groundH(np.x, np.z) - 4) die('균열 속으로 떨어졌다');
 }
 function checkCrushed() {
   if (player.dead) return;
@@ -1651,7 +2053,7 @@ function checkCrushed() {
     if (sp < 1.5 || P.vol < 4) return;
     let touching = false;
     world.contactPair(player.collider, other, man => { if (man.numContacts() > 0) touching = true; });
-    if (touching) die('무너진 건물에 깔렸다');
+    if (touching) die(P.kind === 'bus' ? '구르는 버스에 깔렸다' : '무너진 건물에 깔렸다');
   });
 }
 
@@ -1678,6 +2080,7 @@ addEventListener('keydown', e => {
   if (LEFT_MAGIC && e.code === 'Digit7') { time.test = time.test === SLOW ? null : SLOW; toast(time.test === SLOW ? '시험: 느린 시간' : '시험: 시간 원래대로'); }
   if (LEFT_MAGIC && e.code === 'Digit8') { time.test = time.test === 0 ? null : 0; toast(time.test === 0 ? '시험: 시간 정지' : '시험: 시간 원래대로'); }
   if (LEFT_MAGIC && e.code === 'KeyL') { swapHands = !swapHands; for (const h of hands.values()) letGo(h); hands.clear(); toast('왼손과 오른손을 ' + (swapHands ? '바꿔서 봄' : '원래대로 봄')); }
+  if (e.code === 'KeyE') ringBell();
   if (TEST_KEYS[e.code]) cast(TEST_KEYS[e.code], { at: { x: 0, y: 0 } });
   if (e.code === 'KeyV') $('cam').classList.toggle('on');
   if (e.code === 'KeyH') { head.enabled = !head.enabled; toast('머리 시점 ' + (head.enabled ? '켬' : '끔')); }
@@ -1916,7 +2319,7 @@ function twoHands(L, R, now) {
 // 물체 위에서 쥐면 그 물체를, 허공에서 쥐면 시간을 붙잡는다. 펴면 놓는다.
 function grabTarget(ndc, promote = true) {
   raycaster.setFromCamera(new THREE.Vector2(ndc.x, ndc.y), camera);
-  const hits = raycaster.intersectObjects([...getMeshes(), lampInst.poles, lampInst.heads], false);
+  const hits = raycaster.intersectObjects([...aimMeshes(), lampInst.poles, lampInst.heads], false);
   for (const hit of hits) {
     if (hit.object.userData.P) return { P: hit.object.userData.P, point: hit.point.clone() };
     if (hit.object === lampInst.poles || hit.object === lampInst.heads) {
@@ -1928,6 +2331,7 @@ function grabTarget(ndc, promote = true) {
   let best = null, bd = 0.03;
   const q = new V3();
   for (const P of pieces) {
+    if (player.aboard?.P === P) continue;
     q.copy(P.mesh.position).project(camera);
     if (q.z > 1) continue;
     const d = Math.hypot(q.x - ndc.x, q.y - ndc.y);
@@ -1940,7 +2344,7 @@ function leftPose(h, prev, p, now) {
     const t = grabTarget(toNdc(h));
     if (t && !t.P.busy) {
       const P = t.P, wasFixed = !P.dynamic;
-      if (wasFixed) { makeDynamic(P, new V3(0, 0.6, 0)); spawnDust(P.mesh.position.x, 0.6, P.mesh.position.z, 10, Math.max(2, P.r)); }
+      if (wasFixed) { makeDynamic(P, new V3(0, 0.6, 0)); spawnDust(P.mesh.position.x, groundH(P.mesh.position.x, P.mesh.position.z) + 0.6, P.mesh.position.z, 10, Math.max(2, P.r)); }
       P.mesh.updateMatrixWorld();
       h.grab = { P, local: P.mesh.worldToLocal(t.point.clone()), dist: Math.max(3, t.point.distanceTo(camera.position)), size0: h.size, vel: new V3() };
       h.flash = now; h.flashKind = 'grab';
@@ -2347,6 +2751,7 @@ function physics(dt) {
   while (acc >= STEP) {
     const sdt = STEP * ts;
     updateCars(sdt);
+    updateBuses(sdt);
     for (const h of hands.values()) if (h.grab) updateGrab(h, ts);
     world.timestep = Math.max(sdt, STEP * 1e-4);
     world.step(events);
@@ -2361,7 +2766,7 @@ function physics(dt) {
         if (L && f >= 9.81 * 250) wake.push(promoteLamp(L));
       }
     });
-    for (const P of wake) if (pieces.includes(P) && !P.dynamic) { makeDynamic(P); spawnDust(P.mesh.position.x, 1, P.mesh.position.z, P.kind === 'bld' ? 10 : 3, Math.max(1, P.r)); }
+    for (const P of wake) if (pieces.includes(P) && !P.dynamic) { makeDynamic(P); spawnDust(P.mesh.position.x, groundH(P.mesh.position.x, P.mesh.position.z) + 1, P.mesh.position.z, P.kind === 'bld' ? 10 : 3, Math.max(1, P.r)); }
   }
   checkCrushed();
   const anyCrack = cracks.length > 0;
@@ -2395,10 +2800,10 @@ function physics(dt) {
     if (dv > 4 && P.vol > 1.5 && ts > 0.05) {
       const cr = Math.cbrt(P.vol);
       sfx.impact(P.mesh.position, dv * cr / 70);
-      if (P.kind === 'bld') spawnDebris(t.x, Math.max(0.3, t.y - cr * 0.5), t.z, Math.min(60, 3 + cr * 3), cr * 0.8, Math.min(12, dv));
+      if (P.kind === 'bld') spawnDebris(t.x, Math.max(groundH(t.x, t.z) + 0.3, t.y - cr * 0.5), t.z, Math.min(60, 3 + cr * 3), cr * 0.8, Math.min(12, dv));
     }
     if (dv > 5 && P.vol > 30 && ts > 0.05) {
-      spawnDust(t.x, Math.max(0.5, t.y - 3), t.z, Math.min(40, 4 + Math.cbrt(P.vol) * 1.5), Math.cbrt(P.vol));
+      spawnDust(t.x, Math.max(groundH(t.x, t.z) + 0.5, t.y - 3), t.z, Math.min(40, 4 + Math.cbrt(P.vol) * 1.5), Math.cbrt(P.vol));
       addShake(Math.min(1.2, dv * Math.cbrt(P.vol) / 300), P.mesh.position);
       // 아주 큰 덩어리가 세게 부딪히면: 땅을 타는 먼지 고리, 그리고 가까우면 아주 잠깐 느려지는 순간
       if (P.vol > 600 && dv > 7) {
@@ -2424,6 +2829,9 @@ function audioFrame(now, dt) {
   sfx.tick(now);
   const drawing = mode === 'magic' && !player.dead && !paused && [...hands.values()].some(h => h.pose === INDEX && h.stroke && h.stroke.length > 1 && now - h.seen < 300);
   sfx.hum(drawing);
+  let nb = player.aboard, nd = nb ? 0 : 70;
+  if (!nb) for (const b of buses) { const d = b.o.distanceTo(camera.position); if (d < nd) { nd = d; nb = b; } }
+  sfx.busEngine(nb && !opening.active && !onTitle() && !paused ? (nb === player.aboard ? 1 : 0.9 / (1 + nd / 9)) : 0, nb ? nb.speed : 0, nb && nb.o);
   sfx.city(onTitle() ? 0.35 : opening.active ? 0 : 1);
   sfx.setAlarm(broken.size ? Math.min(1, 0.25 + broken.size / 30) : 0);
   sfx.setUnder(camera.position.y < SEA_Y && !onIsland(camera.position.x, camera.position.z));
@@ -2461,6 +2869,8 @@ function frame(now) {
   audioFrame(now, dt);
   for (let i = fx.length - 1; i >= 0; i--) if (!fx[i](gdt)) fx.splice(i, 1);
   physics(dt);
+  if (!onTitle()) { rideBus(dt); easeCamera(dt); }
+  busHud(now);
   updateTarget(performance.now());
   updateDust(gdt);
   seaNormal.offset.x += gdt * 0.0016; seaNormal.offset.y += gdt * 0.0009;
@@ -2481,5 +2891,5 @@ const opening = makeOpening({ renderer, sfx,
 requestAnimationFrame(frame);
 
 // 시험용: 브라우저 콘솔에서 상태 보기
-window.__game = { opening, startOpening, sfx, kit, pieces, cracks, broken, cast, carve, player, processHands, setMode, hands, world, splitPiece, crack, makeDynamic, V3, renderer, scene, camera,
+window.__game = { buses, busPlan, ringBell, atStop, busLocal, keys, plan, surfaceY, opening, startOpening, sfx, kit, pieces, cracks, broken, cast, carve, player, processHands, setMode, hands, world, splitPiece, crack, makeDynamic, V3, renderer, scene, camera,
   crumple, explode, disintegrate, classify, FIST, OPEN, INDEX, THUMB, MIDDLE, crumplePiece, fragment, cars, lamps, time, promoteLamp, onIsland, components, setPaused, updateMode, look: (y, p) => { baseYaw = y; basePitch = p; }, get mode() { return mode; } };

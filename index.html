@@ -57,6 +57,13 @@ body.t-stop #timechip{background:#e9efff;color:#1d2340}
 #handInfo,#headInfo{font-size:12px;color:var(--dim);margin-top:6px}
 #cross{position:fixed;left:50%;top:50%;width:12px;height:12px;margin:-6px 0 0 -6px;border:2px solid rgba(255,255,255,.75);border-radius:50%;pointer-events:none}
 body.magic #cross{display:none}
+#bus{left:50%;bottom:22px;transform:translateX(-50%);display:none;align-items:center;gap:12px;padding:9px 16px;background:rgba(8,12,16,.72);border:1px solid var(--line);border-radius:8px;white-space:nowrap;font-size:13px;color:#d6dee4}
+#bus.on{display:flex}
+#bus b{font:18px/1 var(--title);color:#fff;padding:5px 9px;border-radius:4px}
+#bus strong{font:18px/1 var(--title);font-weight:400;color:#fff;margin-left:8px}
+#bus i{font-style:normal;padding:5px 10px;border-radius:4px;background:rgba(255,255,255,.1)}
+#bus i.on{background:#d81f1f;color:#fff;box-shadow:0 0 14px rgba(255,40,40,.6)}
+#bus kbd{font:inherit;color:#fff;background:rgba(255,255,255,.18);border-radius:3px;padding:0 5px}
 #toast{position:fixed;left:50%;top:76px;transform:translateX(-50%);padding:8px 18px;font:15px/1.4 var(--title);letter-spacing:.03em;opacity:0;transition:opacity .3s;pointer-events:none;background:rgba(0,0,0,.55);border-top:1px solid var(--magic);border-bottom:1px solid var(--magic)}
 #toast.on{opacity:1}
 body.nohud .hud,body.nohud #cross,body.nohud #toast{display:none!important}
@@ -150,6 +157,7 @@ body.title .hud,body.title #cross{display:none!important}
 </div>
 <div id="feed" class="hud"><ol id="logList"></ol></div>
 <div id="cam" class="hud"><div id="camBox"><video id="video" playsinline muted></video><canvas id="camOverlay" width="320" height="240"></canvas></div><div id="handInfo">웹캠 꺼짐</div><div id="headInfo"></div></div>
+<div id="bus" class="hud"></div>
 <div id="toast"></div>
 
 <div id="start" class="screen on">
@@ -190,7 +198,7 @@ body.title .hud,body.title #cross{display:none!important}
         </div>
       </div>
     </div>
-    <div class="keys"><kbd>WASD</kbd> 걷기 · <kbd>Shift</kbd> 뛰기 · <kbd>Space</kbd> 점프 · <kbd>`</kbd> 화면 정리 · <kbd>V</kbd> 웹캠 화면 ·
+    <div class="keys"><kbd>WASD</kbd> 걷기 · <kbd>Shift</kbd> 뛰기 · <kbd>Space</kbd> 점프 · 버스: 정거장에서 기다렸다 앞문으로 타고, 내릴 땐 <kbd>E</kbd> 하차벨 · <kbd>`</kbd> 화면 정리 · <kbd>V</kbd> 웹캠 화면 ·
       웹캠 없이 시험: <kbd>1</kbd>~<kbd>6</kbd> 마법</div>
     <button class="btn primary close" id="howtoClose">알겠다</button>
   </div>
@@ -218,6 +226,6 @@ body.title .hud,body.title #cross{display:none!important}
     </div>
   </div>
 </div>
-<script type="module" src="main.js"></script>
+<script type="module" src="main.js?v=4"></script>
 </body>
 </html>

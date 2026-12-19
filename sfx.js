@@ -344,3 +344,44 @@ export function door() {
   tone(t, { wave: 'sawtooth', f0: 300, f1: 180, g: 0.08, a: 0.1, d: 0.6, lp: 900, out: o });
   tone(t + 0.7, { f0: 90, f1: 50, g: 0.6, d: 0.25, out: o });
 }
+
+// ---------- 버스 ----------
+export function busBell() {
+  if (!ok()) return;
+  const t = ctx.currentTime, o = out(0, 0.6, t);
+  [[0, 988], [0.28, 784]].forEach(([d, f]) => { tone(t + d, { f0: f, g: 0.35, d: 0.5, out: o }); tone(t + d, { f0: f * 2, g: 0.1, d: 0.3, out: o }); });
+}
+// 교통카드
+export function busBeep(pos) {
+  if (!ok()) return;
+  const t = ctx.currentTime, p = place(pos, 12), o = out(p.pan, Math.min(0.5, p.g), t);
+  tone(t + 0.15, { wave: 'square', f0: 1900, g: 0.12, d: 0.12, lp: 4000, out: o });
+}
+// 문: 공기 빠지는 소리와 덜컹
+export function busDoor(pos, open) {
+  if (!ok()) return;
+  const t = ctx.currentTime, p = place(pos, 14);
+  if (p.g < 0.04) return;
+  const o = out(p.pan, Math.min(1, p.g), t);
+  noise(t, { type: 'highpass', f0: open ? 2200 : 3000, f1: open ? 4500 : 1800, g: 0.3, a: 0.03, d: 0.55, out: o });
+  tone(t + 0.75, { f0: 120, f1: 60, g: 0.35, d: 0.12, out: o });
+  if (!open) [0, 0.22, 0.44].forEach(d => tone(t + d, { wave: 'square', f0: 1250, g: 0.05, d: 0.1, lp: 3000, out: o }));
+}
+let eng = null;
+// 가장 가까운 버스의 엔진: 크기(0~1)와 속도
+export function busEngine(level, speed, pos) {
+  if (!ok()) return;
+  const t = ctx.currentTime;
+  if (!eng) {
+    if (!level) return;
+    const g = ctx.createGain(); g.gain.value = 0.0001; const pan = ctx.createStereoPanner(); g.connect(pan); pan.connect(bus);
+    const f = ctx.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = 260; f.connect(g);
+    const a = ctx.createOscillator(); a.type = 'sawtooth'; a.frequency.value = 38; a.connect(f); a.start(t);
+    const n = ctx.createBufferSource(); n.buffer = brown; n.loop = true; n.connect(f); n.start(t);
+    eng = { g, f, a, pan };
+  }
+  eng.g.gain.setTargetAtTime(Math.max(0.0001, 0.16 * level * (0.6 + speed / 20)), t, 0.12);
+  eng.a.frequency.setTargetAtTime(34 + (speed % 4.5) * 5 + speed * 1.6, t, 0.15);
+  eng.f.frequency.setTargetAtTime(220 + speed * 40, t, 0.2);
+  eng.pan.pan.setTargetAtTime(level >= 1 || !pos ? 0 : place(pos).pan, t, 0.1);
+}
