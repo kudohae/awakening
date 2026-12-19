@@ -3,10 +3,11 @@
 import * as THREE from 'three';
 import { ConvexHull } from 'three/addons/math/ConvexHull.js';
 import { loadKit, facadeMaterial, STYLES } from './kit.js';
-import * as sfx from './sfx.js?v=2';
-import { makeOpening } from './opening.js';
+import * as sfx from './sfx.js?v=3';
+import { makeOpening } from './opening.js?v=4';
 import { makeCity, CELL, CURB, polyLen, pointAt, slicePoly, offsetPoly, inside } from './city.js';
 import { planBuses, DOOR_AHEAD } from './buses.js?v=3';
+import { makeNet, randomCode, CODE_RE } from './net.js?v=2';
 import RAPIER from 'https://cdn.jsdelivr.net/npm/@dimforge/rapier3d-compat@0.14.0/rapier.es.js';
 
 await RAPIER.init();
@@ -30,6 +31,374 @@ function mulberry32(a) {
 }
 const rand = mulberry32(seed);
 $('seed').textContent = '#' + seed;
+
+// ---------- 멀티플레이: 방장의 세계가 진짜다. 손님은 마법·승하차를 방장에게 부탁하고, 바뀐 것을 받아 그대로 따라 그린다 ----------
+const r2 = x => Math.round(x * 100) / 100, r4 = x => Math.round(x * 1e4) / 1e4;
+const arr = (v, f = r4) => [f(v.x), f(v.y), f(v.z)], vec = a => new V3(a[0], a[1], a[2]);
+const qarr = q => [r4(q.x), r4(q.y), r4(q.z), r4(q.w)];
+// 방장이 낸 효과(먼지, 소리, 흔들림)를 모아 손님에게도 보낸다
+const SHARED = {
+  dust: (...a) => spawnDust(...a), debris: (...a) => spawnDebris(...a), dring: (...a) => dustRing(...a),
+  ring: (x, y, z, R, c, inward) => ringFx({ x, y, z }, R, c, inward), shake: (k, x, y, z) => addShake(k, { x, y, z }),
+  boom: (x, y, z, s) => blastFx(new V3(x, y, z), s), impact: (x, y, z, e) => sfx.impact({ x, y, z }, e),
+  splash: (x, z, R, vol) => splashFx(x, z, R, vol),
+};
+let fxOut = [];
+function share(k, ...a) { SHARED[k](...a); if (net.host && net.peers && fxOut.length < 90) fxOut.push([k, ...a.map(v => (typeof v === 'number' ? r2(v) : v))]); }
+const shakeAll = (k, p) => share('shake', k, p.x, p.y, p.z), ringAll = (p, R, c, i) => share('ring', p.x, p.y, p.z, R, c, i);
+function tell(m) { if (live && net.host && net.peers) net.send(m); }
+
+// 단면 자리 목록은 조각들이 나눠 쓰므로 번호를 붙여 한 번만 보낸다
+const cutIds = new WeakMap(), cutTab = new Map(); let nextCut = 1;
+function cutId(cuts, out) {
+  if (!cuts.length) return 0;
+  let id = cutIds.get(cuts);
+  const m = () => ({ t: 'cuts', id, l: cuts.map(c => [...arr(c.n, x => Math.round(x * 1e6) / 1e6), ...arr(c.p)]) });
+  if (!id) { id = nextCut++; cutIds.set(cuts, id); if (!out) tell(m()); }
+  if (out && !out.has(id)) out.set(id, m());
+  return id;
+}
+function putCuts(m) { if (cutTab.has(m.id)) return; const c = m.l.map(a => ({ n: vec(a), p: new V3(a[3], a[4], a[5]) })); cutTab.set(m.id, c); cutIds.set(c, m.id); nextCut = Math.max(nextCut, m.id + 1); }
+function packPiece(P, cutsOut) {
+  const m = { t: 'new', id: P.id, k: P.kind, m: matId(P.mats), ci: P.cutIdx, off: arr(P.off), c: cutId(P.cuts, cutsOut), o: P.orig, by: r4(P.baseY), bf: P.breakForce, p: arr(P.mesh.position), q: qarr(P.mesh.quaternion), d: P.dynamic ? 1 : 0,
+    parts: P.parts.map(pt => [pt.hull.verts.flatMap(v => arr(v)), pt.side, pt.top, pt.uv === 'bld' ? 1 : 0, pt.cut ?? -1]) };
+  if (P.custom && cutsOut) {     // 구겨진 모양은 나중에 온 사람에게 통째로 보낸다
+    const g = P.mesh.geometry;
+    m.g = { p: Array.from(g.attributes.position.array, x => Math.round(x * 1e3) / 1e3), u: Array.from(g.attributes.uv.array, x => Math.round(x * 1e3) / 1e3), i: g.index ? Array.from(g.index.array) : null, gr: g.groups.map(q => [q.start, q.count, q.materialIndex]) };
+  }
+  return m;
+}
+function putPiece(m) {
+  if (byId.has(m.id)) return;
+  const parts = [];
+  for (const [v, side, top, bld, cut] of m.parts) {
+    const pts = []; for (let i = 0; i < v.length; i += 3) pts.push(new V3(v[i], v[i + 1], v[i + 2]));
+    const h = hullOf(pts); if (h) parts.push({ hull: h, side, top, uv: bld ? 'bld' : 'obj', cut: cut < 0 ? undefined : cut });
+  }
+  if (!parts.length) return;
+  let geo;
+  if (m.g) {
+    geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(m.g.p, 3)); geo.setAttribute('uv', new THREE.Float32BufferAttribute(m.g.u, 2));
+    if (m.g.i) geo.setIndex(m.g.i);
+    for (const q of m.g.gr) geo.addGroup(...q);
+    geo.computeVertexNormals(); geo.computeBoundingSphere();
+  }
+  markBroken(m.o);
+  createPiece({ id: m.id, parts, geo, off: vec(m.off), cuts: cutTab.get(m.c) || [], mats: matList[m.m], cutIdx: m.ci, kind: m.k, orig: m.o, baseY: m.by, breakForce: m.bf, pos: vec(m.p), rot: new THREE.Quaternion(...m.q), dynamic: !!m.d });
+}
+// 구겨지는 중이라 아직 없는 조각을 찾으면, 그 구김을 바로 끝내고 돌려준다
+const pending = new Map(), gone = new Set();
+function pieceOf(id) { if (!byId.has(id)) pending.get(id)?.rush?.(); return byId.get(id); }
+
+function snapshot() {
+  const cuts = new Map(), fresh = [], dyn = [], have = [];
+  for (const P of pieces) { if (P.id >= DYN_ID) fresh.push(packPiece(P, cuts)); else { if (P.id < LAMP_ID) have.push(P.id); if (P.dynamic) dyn.push([P.id, arr(P.mesh.position), qarr(P.mesh.quaternion)]); } }
+  const set = new Set(have);
+  return { t: 'snap', lost: initial.filter(o => !set.has(o.id)).map(o => o.id), lamps: lamps.filter(L => L.P).map(L => [L.i, pieces.includes(L.P) ? 1 : 0]), cuts: [...cuts.values()], fresh, dyn,
+    anims: pieces.filter(P => P.anim).map(P => P.anim), cracks: cracks.map(C => C.def), broken: [...broken] };
+}
+function applySnapshot(m) {
+  const lost = new Set(m.lost), keep = new Set(m.fresh.map(f => f.id));
+  // 방장에게는 있는데 내게는 없는 원래 건물이 있으면 섬을 다시 연다
+  if (initial.some(o => !lost.has(o.id) && !byId.has(o.id))) { location.search = `?seed=${seed}&room=${net.code}`; return; }
+  for (const [i] of m.lamps) promoteLamp(lamps[i]);
+  for (const P of pieces.slice()) if (P.id >= DYN_ID ? !keep.has(P.id) : lost.has(P.id)) removePiece(P);
+  for (const [i, alive] of m.lamps) if (!alive && pieces.includes(lamps[i].P)) removePiece(lamps[i].P);
+  m.cuts.forEach(putCuts); m.fresh.forEach(putPiece);
+  for (const [id, p, q] of m.dyn) { const P = byId.get(id); if (!P) continue; makeDynamic(P); P.mesh.position.fromArray(p); P.mesh.quaternion.fromArray(q); P.body.setTranslation(P.mesh.position, true); P.body.setRotation(P.mesh.quaternion, true); }
+  for (const o of m.broken) markBroken(o);
+  for (const c of m.cracks) if (!cracks.some(C => C.def.id === c.id)) crack(null, null, c.s, { ...c, instant: true });
+  for (const a of m.anims) if (!byId.get(a.id)?.anim) onMessage(0, a);
+}
+
+// ---------- 다른 사람들 ----------
+const players = new Map(), otherCols = new Map();      // 번호 → 사람, 충돌 모양 → 사람(방장만)
+const WEAR = [0x2f8f7a, 0xc4553d, 0x4468b8, 0xc99a2e, 0x8a4fa8, 0x3f7d3a, 0xb84f7d, 0x55606b];
+const nameOf = n => `플레이어 ${n}`;
+// 손: 웹캠이 읽은 관절 21개를 그대로 쓴다. 좌표는 그 사람 기준(오른쪽 +x, 위 +y, 앞 -z), 손바닥 가운데가 원점
+const HAND_BONES = [[0, 1], [1, 2], [2, 3], [3, 4], [5, 6], [6, 7], [7, 8], [9, 10], [10, 11], [11, 12], [13, 14], [14, 15], [15, 16], [17, 18], [18, 19], [19, 20], [0, 5], [0, 9], [0, 13], [0, 17], [5, 9], [9, 13], [13, 17], [1, 5]];
+const PALM = [0, 5, 9, 13, 17], HAND_SIZE = 1.9, SIDES = ['L', 'R'];
+// 웹캠이 없거나 손이 안 보일 때 쓸 손 모양. curl: 엄지부터 새끼까지 굽힌 정도(0~1), tilt: 앞으로 숙인 각도
+function handShape(side, curl, tilt) {
+  const m = side === 'R' ? 1 : -1, pts = [new V3(0, -0.055, 0)], c0 = curl[0];
+  let q = new V3(-0.026, -0.03, -0.006); pts.push(q);
+  for (const [len, k] of [[0.034, 0], [0.028, 0.6], [0.022, 1]]) { const a = 0.75 - c0 * (0.6 + k), f = c0 * 0.9; q = q.clone().add(new V3(-Math.sin(a) * len, Math.cos(a) * len * (1 - c0 * 0.4), -f * len)); pts.push(q); }
+  [[-0.028, 0.036, 1], [-0.009, 0.04, 1.1], [0.011, 0.037, 1.02], [0.029, 0.029, 0.82]].forEach(([x, y, l], f) => {
+    let o = new V3(x, y, 0), a = 0; pts.push(o);
+    for (const len of [0.04, 0.026, 0.02]) { a += curl[f + 1] * 1.5 + 0.06; o = o.clone().add(new V3(x * 0.12 * (1 - curl[f + 1]), Math.cos(a) * len * l, -Math.sin(a) * len * l)); pts.push(o); }
+  });
+  for (const v of pts) { v.x *= m; v.applyAxisAngle(new V3(1, 0, 0), -tilt); }
+  return pts;
+}
+const SHAPE = { rest: [0.35, 0.3, 0.34, 0.38, 0.42], open: [0, 0, 0, 0, 0], fist: [1, 1, 1, 1, 1], index: [1, 0, 1, 1, 1], middle: [1, 1, 0, 1, 1] };
+const KIND_SHAPE = { cut: 'index', explode: 'open', crumple: 'fist', quake: 'fist', wave: 'open', ash: 'middle' };
+const shapes = {};
+const shapeOf = (side, name) => (shapes[side + name] ||= handShape(side, SHAPE[name], name === 'rest' ? 1.25 : 0.15));
+// 관절 좌표를 짧은 글자열로 줄여 보낸다(한 값에 한 글자)
+const pack = (v, R) => String.fromCharCode(0x100 + clamp(Math.round((v / R + 1) * 511), 0, 1022)), unpack = (c, R) => ((c - 0x100) / 511 - 1) * R;
+function handState(side) {
+  const h = hands.get(side);
+  if (!h || !h.lm || performance.now() - h.seen > 400) return 0;
+  const k = h.wl ? 1 : 0.095 / Math.max(0.02, h.size), src = h.wl || h.lm, ax = h.wl ? 1 : 4 / 3;
+  let cx = 0, cy = 0, cz = 0;
+  for (const i of PALM) { cx += src[i].x / 5; cy += src[i].y / 5; cz += src[i].z / 5; }
+  // 웹캠은 마주 보므로 좌우와 위아래를 뒤집는다. 카메라 쪽이 그 사람의 앞이다
+  let t = pack((h.rx - 0.5) * 1.3, 1.5) + pack(1.2 - (h.ry - 0.5) * 0.9, 2) + pack(-0.42 - clamp(h.size - 0.15, 0, 0.4) * 0.7, 1.5);
+  for (const q of src) t += pack((cx - q.x) * ax * k, 0.25) + pack((cy - q.y) * k, 0.25) + pack((q.z - cz) * ax * k, 0.25);
+  return t;
+}
+function readHand(t) {
+  if (typeof t !== 'string' || t.length !== 66) return null;
+  const c = i => t.charCodeAt(i), pts = [];
+  for (let i = 3; i < 66; i += 3) pts.push(new V3(unpack(c(i), 0.25), unpack(c(i + 1), 0.25), unpack(c(i + 2), 0.25)));
+  return { at: new V3(unpack(c(0), 1.5), unpack(c(1), 2), unpack(c(2), 1.5)), pts };
+}
+const jointGeo = new THREE.SphereGeometry(1, 12, 9), boneGeo = new THREE.CylinderGeometry(1, 1, 1, 10);
+const _hm = new THREE.Matrix4(), _hq = new THREE.Quaternion(), _hd = new V3(), _hc = new V3(), _hs = new V3();
+function makeHand(side, parent) {
+  const mat = new THREE.MeshStandardMaterial({ color: 0xe0b494, roughness: 0.75, emissive: 0x59f0d0, emissiveIntensity: 0 });
+  const joints = new THREE.InstancedMesh(jointGeo, mat, 22), bones = new THREE.InstancedMesh(boneGeo, mat, HAND_BONES.length);
+  for (const m of [joints, bones]) { m.frustumCulled = false; m.castShadow = true; parent.add(m); }
+  return { side, mat, joints, bones, at: new V3(side === 'R' ? 0.34 : -0.34, 0.98, -0.2), pts: shapeOf(side, 'rest').map(v => v.clone()) };
+}
+function poseHand(H, at, pts, k) {
+  H.at.lerp(at, k);
+  H.pts.forEach((v, i) => v.lerp(pts[i], k));
+  const P = H.pts.map(v => _hc.copy(v).multiplyScalar(HAND_SIZE).add(H.at).clone());
+  const rad = i => (i === 0 ? 0.035 : PALM.includes(i) || i === 1 ? 0.027 : i % 4 === 0 ? 0.0185 : 0.021);
+  P.forEach((v, i) => H.joints.setMatrixAt(i, _hm.makeScale(rad(i), rad(i), rad(i)).setPosition(v)));
+  H.joints.setMatrixAt(21, _hm.makeScale(0.05, 0.05, 0.05).setPosition(H.at));       // 손바닥 살
+  HAND_BONES.forEach(([a, b], i) => {
+    _hd.copy(P[b]).sub(P[a]); const len = _hd.length() || 1e-4, w = i < 16 ? Math.min(rad(a), rad(b)) : 0.027;
+    _hq.setFromUnitVectors(UP, _hd.multiplyScalar(1 / len));
+    H.bones.setMatrixAt(i, _hm.compose(_hc.copy(P[a]).add(P[b]).multiplyScalar(0.5), _hq, _hs.set(w, len, w)));
+  });
+  H.joints.instanceMatrix.needsUpdate = H.bones.instanceMatrix.needsUpdate = true;
+}
+// 몸통 덩어리 하나, 머리 덩어리 하나, 몸 앞에 떠 있는 두 손
+function makeAvatar(n) {
+  const g = new THREE.Group(), col = WEAR[(n - 1) % WEAR.length];
+  const part = (geo, color) => { const o = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color, roughness: 0.8 })); o.castShadow = true; g.add(o); return o; };
+  const body = part(new THREE.LatheGeometry([[0, 0], [0.13, 0.01], [0.2, 0.06], [0.235, 0.2], [0.25, 0.5], [0.26, 0.85], [0.25, 1.08], [0.21, 1.24], [0.13, 1.34], [0, 1.37]].map(([x, y]) => new THREE.Vector2(x, y)), 28), col);
+  body.scale.z = 0.78;
+  const head = part(new THREE.SphereGeometry(0.165, 26, 20), 0xe0b494); head.position.y = 1.58; head.scale.y = 1.12;
+  const hd = { L: makeHand('L', g), R: makeHand('R', g) };
+  const c = document.createElement('canvas'); c.width = 256; c.height = 64; const x = c.getContext('2d');
+  x.font = `700 34px ${KFONT}`; x.textAlign = 'center'; x.textBaseline = 'middle'; x.lineWidth = 7; x.strokeStyle = 'rgba(0,0,0,.75)'; x.strokeText(nameOf(n), 128, 34); x.fillStyle = hex(new THREE.Color(col).lerp(new THREE.Color(0xffffff), 0.45).getHex()); x.fillText(nameOf(n), 128, 34);
+  const tag = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(c), depthWrite: false, sizeAttenuation: false })); tag.scale.set(0.2, 0.05, 1); tag.position.y = 2.0; g.add(tag);
+  g.visible = false; scene.add(g);
+  return { g, body, head, hd };
+}
+function playerOf(n) {
+  let r = players.get(n);
+  if (!r) players.set(n, r = { n, on: false, dead: false, magic: false, bus: -1, seat: null, p: new V3(), cur: new V3(), yaw: 0, pitch: 0, ph: 0, act: 0, kind: '', hand: { L: null, R: null }, fall: 0, fresh: true, body: null, col: null, av: makeAvatar(n) });
+  return r;
+}
+function dropPlayer(n) {
+  const r = players.get(n); if (!r) return;
+  players.delete(n); scene.remove(r.av.g);
+  r.av.g.traverse(o => { if (o.geometry !== jointGeo && o.geometry !== boneGeo) o.geometry?.dispose(); o.dispose?.(); o.material?.map?.dispose(); o.material?.dispose(); });
+  if (r.body) { otherCols.delete(r.col.handle); world.removeRigidBody(r.body); }
+}
+const myState = () => {
+  const p = player.body.translation(), s = player.seat, b = player.aboard, up = !onTitle() && !opening.active;
+  return [r2(p.x), r2(p.y), r2(p.z), r2(baseYaw + head.yawOff), r2(basePitch + head.pitchOff), (up ? 1 : 0) | (player.dead ? 2 : 0) | (mode === 'magic' ? 4 : 0), b ? b.i : -1, ...(b ? [r2(s.x), r2(s.y), r2(s.z)] : [0, 0, 0]), handState('L'), handState('R')];
+};
+function putState(n, s) {
+  const r = playerOf(n), was = r.dead;
+  r.p.set(s[0], s[1], s[2]); r.yaw = s[3]; r.pitch = s[4]; r.on = !!(s[5] & 1); r.dead = !!(s[5] & 2); r.magic = !!(s[5] & 4); r.bus = s[6]; r.seat = s[6] >= 0 ? { x: s[7], y: s[8], z: s[9] } : null; r.hand.L = readHand(s[10]); r.hand.R = readHand(s[11]); r.raw = s;
+  if (r.dead && !was && r.on) toast(`${nameOf(n)} 쓰러짐`);
+}
+// 지금 섬 위에 살아 있는 모든 사람(나 포함)
+function crowd() {
+  const l = [];
+  if (!(player.dead || onTitle() || opening.active)) l.push({ n: net.n, p: player.body.translation(), bus: player.aboard, h: player.collider.handle });
+  for (const r of players.values()) if (r.on && !r.dead) l.push({ n: r.n, p: r.p, bus: r.bus >= 0 ? buses.find(b => b.i === r.bus) || null : null, h: r.col?.handle });
+  return l;
+}
+function updatePlayers(dt) {
+  for (const r of players.values()) {
+    const { g, body, head: hd, hd: two } = r.av, b = r.bus >= 0 ? buses.find(q => q.i === r.bus) : null;
+    g.visible = r.on;
+    if (net.host) {          // 방장 쪽에는 몸이 있어야 차가 멈추고 잔해가 부딪힌다
+      if (!r.body) { r.body = world.createRigidBody(RAPIER.RigidBodyDesc.kinematicPositionBased().setTranslation(r.p.x, r.p.y, r.p.z)); r.col = world.createCollider(RAPIER.ColliderDesc.capsule(0.55, 0.3).setCollisionGroups(GR.player), r.body); otherCols.set(r.col.handle, r); }
+      const solid = r.on && !r.dead && !b; if (r.col.isEnabled() !== solid) r.col.setEnabled(solid);
+      r.body.setNextKinematicTranslation(r.p);
+    }
+    if (!r.on) { r.fresh = true; continue; }
+    const from = r.cur.clone();
+    if (b && r.seat) r.cur.set(r.seat.x, BUS_FLOOR + 0.86 + r.seat.y, r.seat.z).applyQuaternion(b.q).add(b.o);
+    else if (r.fresh || r.cur.distanceToSquared(r.p) > 150) r.cur.copy(r.p); else r.cur.lerp(r.p, 1 - Math.exp(-13 * dt));
+    r.fresh = false;
+    const sp = b ? 0 : Math.hypot(r.cur.x - from.x, r.cur.z - from.z) / Math.max(dt, 1e-3), amp = Math.min(0.9, sp * 0.1);
+    r.ph += Math.min(sp, 14) * dt * 1.9; r.act = Math.max(0, r.act - dt); r.fall += ((r.dead ? 1 : 0) - r.fall) * Math.min(1, dt * 6);
+    g.visible = r.cur.distanceToSquared(camera.position) > 0.6;
+    g.position.copy(r.cur).y -= 0.87; g.rotation.set(0, r.yaw, 0, 'YXZ'); g.rotateX(r.fall * Math.PI / 2); g.position.y += r.fall * 0.2;
+    hd.rotation.x = clamp(r.pitch, -0.9, 0.9);
+    const bob = Math.abs(Math.sin(r.ph)) * amp * 0.09; body.position.y = bob; hd.position.y = 1.58 + bob * 1.2;
+    for (const side of SIDES) {
+      const H = two[side], live = r.hand[side], m = side === 'R' ? 1 : -1;
+      H.mat.emissiveIntensity = r.act > 0 ? r.act * 0.9 : 0;
+      if (live) { poseHand(H, live.at, live.pts, 1 - Math.exp(-18 * dt)); continue; }
+      // 손이 안 보이는 사람: 걸을 때 앞뒤로 흔들고, 마법을 쓰면 오른손을 들어 그 모양을 짓는다
+      const up = side === 'R' && !r.hand.L && r.act > 0, sw = Math.sin(r.ph) * amp * 0.22 * m;
+      poseHand(H, up ? _hd.set(0.16, 1.32 + clamp(r.pitch, -0.6, 0.6) * 0.3, -0.52).clone() : new V3(0.34 * m, 0.98 + bob, -0.2 + sw), shapeOf(side, up ? KIND_SHAPE[r.kind] || 'open' : 'rest'), 1 - Math.exp(-14 * dt));
+    }
+  }
+}
+
+// ---------- 보내기 / 받기 ----------
+const mirrored = new Set(); let restTurn = 0;
+const REC = 32;
+function sendPieces() {
+  const list = [], rest = [];
+  for (const P of pieces) {
+    if (P.dynamic) {
+      const z = P.body.isSleeping();
+      if (!z || P.sentAwake) { list.push(P); P.sentAwake = !z; } else rest.push(P);
+    } else if (P.kinematic && P.car && !P.car.route) { const m = P.car.speed > 0.02; if (m || P.sentAwake) { list.push(P); P.sentAwake = m; } }
+  }
+  for (let k = 0; k < 6 && rest.length; k++) list.push(rest[restTurn++ % rest.length]);      // 멈춘 것도 조금씩 다시 알려 어긋남을 없앤다
+  if (!list.length) return;
+  const buf = new ArrayBuffer(Math.min(list.length, 1500) * REC), d = new DataView(buf);
+  list.slice(0, 1500).forEach((P, i) => {
+    const o = i * REC, t = P.mesh.position, q = P.mesh.quaternion, v = P.dynamic ? (P.body.isSleeping() ? { x: 0, y: 0, z: 0 } : P.body.linvel()) : P.car.vel, s = x => clamp(Math.round(x * 100), -32767, 32767);
+    d.setUint32(o, P.id); d.setFloat32(o + 4, t.x); d.setFloat32(o + 8, t.y); d.setFloat32(o + 12, t.z);
+    [q.x, q.y, q.z, q.w].forEach((x, k) => d.setInt16(o + 16 + k * 2, Math.round(x * 32767))); [v.x, v.y, v.z].forEach((x, k) => d.setInt16(o + 24 + k * 2, s(x)));
+  });
+  net.bin(buf);
+}
+function onBinary(n, buf) {
+  if (net.host || !(buf instanceof ArrayBuffer)) return;
+  const d = new DataView(buf), now = performance.now();
+  for (let o = 0; o + REC <= buf.byteLength; o += REC) {
+    const P = byId.get(d.getUint32(o));
+    if (!P || !(P.dynamic || P.kinematic)) continue;
+    const m = P.mir ||= { p: new V3(), q: new THREE.Quaternion(), v: new V3(), at: 0 };
+    m.p.set(d.getFloat32(o + 4), d.getFloat32(o + 8), d.getFloat32(o + 12)); m.q.set(d.getInt16(o + 16), d.getInt16(o + 18), d.getInt16(o + 20), d.getInt16(o + 22)).normalize();
+    m.v.set(d.getInt16(o + 24), d.getInt16(o + 26), d.getInt16(o + 28)).multiplyScalar(0.01); m.at = now;
+    mirrored.add(P);
+  }
+}
+const _m = new V3();
+function followPieces(dt) {
+  const now = performance.now(), k = 1 - Math.exp(-16 * dt);
+  for (const P of mirrored) {
+    if (!P.body || byId.get(P.id) !== P) { mirrored.delete(P); continue; }
+    const m = P.mir, age = Math.min(0.2, (now - m.at) / 1000), still = m.v.lengthSq() < 1e-4;
+    _m.copy(m.p).addScaledVector(m.v, age);
+    if (still && P.mesh.position.distanceToSquared(m.p) < 1e-5) { P.mesh.position.copy(m.p); P.mesh.quaternion.copy(m.q); mirrored.delete(P); } else if (P.mesh.position.distanceToSquared(_m) > 400) { P.mesh.position.copy(_m); P.mesh.quaternion.copy(m.q); } else { P.mesh.position.lerp(_m, k); P.mesh.quaternion.slerp(m.q, k); }
+    P.body.setNextKinematicTranslation(P.mesh.position); P.body.setNextKinematicRotation(P.mesh.quaternion);
+    if (P.car && P.car.pos) P.car.pos.copy(P.mesh.position);
+  }
+}
+const BUS_ST = ['drive', 'open', 'close'];
+function sendBuses() {
+  const at = st => (st ? busPlan.stops.indexOf(st) : -1);
+  net.send({ t: 'bus', l: buses.map(b => [b.i, r2(b.s), r2(b.speed), BUS_ST.indexOf(b.state), b.want[0] ? 1 : 0, b.want[1] ? 1 : 0, at(b.target), at(b.served), b.bell ? 1 : 0, r2(b.since)]) });
+}
+function putBuses(l) {
+  for (const [i, s, speed, st, w0, w1, tg, sv, bell, since] of l) {
+    const b = buses.find(q => q.i === i); if (!b) continue;
+    const was = b.state, stop = busPlan.stops;
+    b.net = { s, at: performance.now() }; b.speed = speed; b.state = BUS_ST[st]; b.want = [!!w0, !!w1]; b.target = stop[tg] || null; b.served = stop[sv] || null; b.since = since;
+    if (b.state !== was && b.state !== 'drive') sfx.busDoor(b.P.mesh.position, b.state === 'open');
+    if (b.state === 'close' && was === 'open' && b.target && atStop(b.target) && performance.now() - player.leftAt > 4000) toast('버스가 그냥 떠난다');
+    if (bell && !b.bell && player.aboard === b && performance.now() - player.rangAt > 1500) sfx.busBell();
+    if (bell || performance.now() - player.rangAt > 600) b.bell = !!bell;
+    b.bellMat.emissiveIntensity = b.bell ? 1.6 : 0;
+  }
+}
+function followBuses(dt) {
+  for (let n = buses.length - 1; n >= 0; n--) {
+    const b = buses[n];
+    if (b.dead || b.P.dynamic || !pieces.includes(b.P)) { buses.splice(n, 1); continue; }
+    b.s += b.speed * dt;
+    if (b.net) {
+      const L = b.route.len, goal = b.net.s + b.speed * Math.min(0.4, (performance.now() - b.net.at) / 1000), err = mod(goal - b.s + L / 2, L) - L / 2;
+      b.s += Math.abs(err) > 12 ? err : err * Math.min(1, dt * 5);
+    }
+    b.s = mod(b.s, b.route.len);
+    placeBus(b, dt);
+  }
+}
+let nAt = 0, pAt = 0, bAt = 0;
+function netTick(now) {
+  if (!net.on) return;
+  if (now - nAt > 50) {
+    nAt = now;
+    if (net.host) {
+      if (net.peers) { net.send({ t: 'pl', l: [[net.n, ...myState()], ...[...players.values()].filter(r => r.raw).map(r => [r.n, ...r.raw])] }); if (fxOut.length) net.send({ t: 'fx', l: fxOut }); }
+      fxOut = [];
+    } else net.send({ t: 'me', s: myState() });
+  }
+  if (!net.host || !net.peers) return;
+  if (now - pAt > 66) { pAt = now; sendPieces(); }
+  if (now - bAt > 120) { bAt = now; sendBuses(); }
+}
+function onMessage(n, m) {
+  if (net.host) {
+    // 손님이 보낸 부탁
+    const b = m.i !== undefined ? buses.find(q => q.i === m.i) : null;
+    if (m.t === 'me') putState(n, m.s);
+    else if (m.t === 'cast' && EFFECT_NAMES[m.kind]) runCast(m.kind, m.o, n, m.v);
+    else if (m.t === 'bell' && b && b.state === 'drive' && !b.bell) { b.bell = true; b.bellMat.emissiveIntensity = 1.6; if (player.aboard === b) sfx.busBell(); }
+    else if (m.t === 'board' && b) { b.boarded = b.t; b.left = null; }
+    else if (m.t === 'alight' && b) b.left = b.t;
+    return;
+  }
+  switch (m.t) {
+    case 'snap': applySnapshot(m); break;
+    case 'pl': for (const [k, ...s] of m.l) if (k !== net.n) putState(k, s); break;
+    case 'fx': if (performance.now() - drawnAt < 500) for (const [k, ...a] of m.l) SHARED[k]?.(...a); break;
+    case 'bus': putBuses(m.l); break;
+    case 'cuts': putCuts(m); break;
+    case 'new': putPiece(m); break;
+    case 'lamp': promoteLamp(lamps[m.i]); break;
+    case 'rm': { const P = pieceOf(m.id); if (P) removePiece(P); else gone.add(m.id); break; }
+    case 'dyn': { const P = pieceOf(m.id); if (P) makeDynamic(P, m.v ? vec(m.v) : null); break; }
+    case 'crumple': { const P = pieceOf(m.id); if (P && !P.anim) crumplePiece(P, vec(m.F), m.k, m.ph, m.nid); break; }
+    case 'ash': { const P = pieceOf(m.id); if (P && !P.anim) ashPiece(P, vec(m.w)); break; }
+    case 'crack': crack(null, null, m.s, m); break;
+    case 'act': if (m.n !== net.n) { const r = playerOf(m.n); r.act = 0.9; r.kind = m.kind; castSfx(m.kind, r.cur); } break;
+    case 'log': logLine(GESTURE_NAMES[m.kind], EFFECT_NAMES[m.kind], m.c, m.x, 'R'); break;
+  }
+}
+// 따라 그리기만 하던 세계를 내가 직접 굴리기 시작한다(방장이 나갔거나 연결이 끊겼을 때)
+function takeOver() {
+  nextId = Math.max(DYN_ID, ...byId.keys(), ...pending.keys()) + 1;
+  mirrored.clear();
+  for (const P of pieces) if (P.dynamic) attachBody(P, 'dynamic', P.mir ? P.mir.v.clone() : null);
+  for (const car of cars.slice()) {
+    if (car.dead || car.P.dynamic || !pieces.includes(car.P)) continue;
+    const pos = car.P.mesh.position, f = new V3(1, 0, 0).applyQuaternion(car.P.mesh.quaternion);
+    let best = null;
+    for (const h of plan.half) { const l = laneOf(h); for (let k = 0; k < l.length - 1; k++) { const q = distSeg(pos.x, pos.z, l[k], l[k + 1]), fit = q.d + (dirAt(l[k], l[k + 1]).dot(f) > 0.3 ? 0 : 60); if (!best || fit < best.fit) best = { fit, h, l, k, u: Math.hypot(q.qx - l[k].x, q.qz - l[k].z) }; } }
+    Object.assign(car, { h: best.h, pts: best.l.slice(), k: best.k, u: best.u, speed: car.P.mir ? car.P.mir.v.length() : 0 });
+  }
+}
+
+// ---------- 방 ----------
+let known = [];
+const roomLabel = () => `참여코드 ${net.code} · ${net.roster.length}명`;
+const net = makeNet({
+  seed: () => seed,
+  reseed: s => { location.search = `?seed=${s}&room=${net.code}`; },
+  welcome: () => {},
+  become: over => { if (over) { takeOver(); toast('이제 내가 방장이다'); } },
+  joined: n => { if (live) net.sendTo(n, snapshot()); },
+  left: () => {},
+  roster: list => {
+    const ids = list.map(r => r.n);
+    for (const n of ids) if (n !== net.n && !known.includes(n)) { playerOf(n); if (known.length) toast(`${nameOf(n)} 들어옴`); }
+    for (const n of known) if (!ids.includes(n)) { dropPlayer(n); if (n !== net.n) toast(`${nameOf(n)} 나감`); }
+    known = ids; showRoom();
+  },
+  message: onMessage, binary: onBinary,
+  lost: why => { takeOver(); for (const n of [...players.keys()]) dropPlayer(n); known = []; showRoom(); toast(why + ' — 혼자 이어서 한다'); },
+});
+const mirror = () => net.on && !net.host;
 
 // ---------- 렌더러 / 장면 ----------
 const canvas = $('view');
@@ -211,12 +580,17 @@ let meshesDirty = true, pieceMeshes = [];
 const broken = new Set();
 function markBroken(o) { if (o == null) return; broken.add(o); $('broken').textContent = broken.size; }
 const DENSITY = { bld: 1, lamp: 60, tree: 25, car: 30, bus: 70, stop: 40 };
+// 조각 번호: 처음부터 있던 것은 만든 순서, 가로등은 LAMP_ID부터, 나중에 생긴 것은 DYN_ID부터. 누구의 화면에서든 같은 번호가 같은 물체다.
+const byId = new Map(), initial = [], matList = [], LAMP_ID = 100000, DYN_ID = 200000;
+let nextId = 1, live = false, vehicleId = 0, vehicleMat = 0;
+function matId(mats) { let i = matList.indexOf(mats); if (i < 0) { i = matList.length; matList.push(mats); } return i; }
 const breakOf = P => P.breakForce ?? 9.81 * Math.max(20, P.foot) * 80;
 
 function createPiece(o) {
   const parts = o.parts || [{ hull: o.hull, side: 0, top: 1, uv: 'bld' }];
   const hull = o.hull || partsHull(parts);
-  const mats = o.mats || matSets[o.pal];
+  const mats = o.mats || matSets[o.pal], id = o.id ?? nextId++;
+  matId(mats);
   const cutIdx = o.cutIdx ?? 2;
   const mesh = new THREE.Mesh(o.geo || buildGeo(parts, o.off, o.cuts, cutIdx), mats);
   mesh.castShadow = mesh.receiveShadow = true;
@@ -225,13 +599,15 @@ function createPiece(o) {
   mesh.updateMatrixWorld();
   let r = 0, r3 = 0, minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
   for (const v of hull.verts) { r = Math.max(r, Math.hypot(v.x, v.z)); r3 = Math.max(r3, v.length()); minX = Math.min(minX, v.x); maxX = Math.max(maxX, v.x); minZ = Math.min(minZ, v.z); maxZ = Math.max(maxZ, v.z); }
-  const P = { mesh, parts, hull, off: o.off, cuts: o.cuts, pal: o.pal, orig: o.orig ?? null, baseY: o.baseY ?? BASE_Y, box: o.box || null,
+  const P = { id, custom: !!o.geo, anim: null, mir: null, mesh, parts, hull, off: o.off, cuts: o.cuts, pal: o.pal, orig: o.orig ?? null, baseY: o.baseY ?? BASE_Y, box: o.box || null,
     kind: o.kind || 'bld', mats, cutIdx, breakForce: o.breakForce, car: null,
     dynamic: false, kinematic: false, body: null, colliders: [], collider: null, r, r3, foot: (maxX - minX) * (maxZ - minZ),
     vol: parts.reduce((a, p) => a + hullVolume(p.hull, hullCentroid(p.hull)), 0), floatT: 0, gap: false, wet: false, prevVel: new V3(), born: performance.now() };
   mesh.userData.P = P;
   attachBody(P, o.dynamic ? 'dynamic' : o.kinematic ? 'kinematic' : 'fixed', o.linvel, o.angvel);
-  pieces.push(P);
+  pieces.push(P); byId.set(id, P);
+  if (!live && id < LAMP_ID) initial.push({ ...o, id });
+  if (live && !o.quiet && net.host && net.peers) tell(packPiece(P));
   if (o.dynamic) breakFx(P);
   meshesDirty = true;
   return P;
@@ -240,9 +616,11 @@ function attachBody(P, type, linvel, angvel) {
   if (typeof type === 'boolean') type = type ? 'dynamic' : 'fixed';
   if (P.body) { for (const c of P.colliders) byCollider.delete(c.handle); world.removeRigidBody(P.body); }
   const t = P.mesh.position, q = P.mesh.quaternion;
-  const bd = (type === 'dynamic' ? RAPIER.RigidBodyDesc.dynamic() : type === 'kinematic' ? RAPIER.RigidBodyDesc.kinematicPositionBased() : RAPIER.RigidBodyDesc.fixed())
+  // 손님 쪽에서는 움직이는 조각도 스스로 구르지 않고 방장이 알려 준 자리를 따라간다
+  const follow = type === 'dynamic' && mirror();
+  const bd = (follow ? RAPIER.RigidBodyDesc.kinematicPositionBased() : type === 'dynamic' ? RAPIER.RigidBodyDesc.dynamic() : type === 'kinematic' ? RAPIER.RigidBodyDesc.kinematicPositionBased() : RAPIER.RigidBodyDesc.fixed())
     .setTranslation(t.x, t.y, t.z).setRotation({ x: q.x, y: q.y, z: q.z, w: q.w });
-  if (type === 'dynamic') {
+  if (type === 'dynamic' && !follow) {
     if (linvel) bd.setLinvel(linvel.x, linvel.y, linvel.z);
     if (angvel) bd.setAngvel({ x: angvel.x, y: angvel.y, z: angvel.z });
   }
@@ -291,6 +669,7 @@ function breakFx(P) {
 function makeDynamic(P, linvel, angvel) {
   markBroken(P.orig);
   if (!P.dynamic) {
+    tell({ t: 'dyn', id: P.id, v: linvel ? arr(linvel) : null });
     if (P.car) { if (!linvel) linvel = P.car.vel.clone(); P.car.dead = true; }
     attachBody(P, 'dynamic', linvel, angvel);
     breakFx(P);
@@ -300,10 +679,11 @@ function makeDynamic(P, linvel, angvel) {
   if (angvel) P.body.setAngvel({ x: angvel.x, y: angvel.y, z: angvel.z }, true);
   P.body.wakeUp();
 }
-function removePiece(P) {
+function removePiece(P, quiet) {
   const i = pieces.indexOf(P);
   if (i < 0) return;
-  pieces.splice(i, 1);
+  pieces.splice(i, 1); byId.delete(P.id);
+  if (!quiet) tell({ t: 'rm', id: P.id });
   for (const c of P.colliders) byCollider.delete(c.handle);
   world.removeRigidBody(P.body);
   scene.remove(P.mesh);
@@ -313,7 +693,7 @@ function removePiece(P) {
   meshesDirty = true;
 }
 // 버스 안에서는 내 버스를 겨누지 않는다(창밖으로 마법)
-function aimMeshes() { const b = player.aboard; return b ? getMeshes().filter(m => m !== b.P.mesh) : getMeshes(); }
+function aimMeshes() { const b = viewBus(); return b ? getMeshes().filter(m => m !== b.P.mesh) : getMeshes(); }
 function getMeshes() {
   if (meshesDirty) { pieceMeshes = pieces.map(p => p.mesh); pieceMeshes.push(...groundMeshes); meshesDirty = false; }
   return pieceMeshes;
@@ -388,8 +768,9 @@ function splitPiece(P, nW, pW) {
 // 손가락이 그린 선(화면 위 꺾은선)에 굵기를 주고, 눈에서 그 띠를 지나는 모든 것을 거리와 상관없이 도려낸다.
 // 띠가 건물을 다 가로지르면 둘로 나뉘고, 일부만 지나가면 그만큼 구멍만 뚫린다. 남은 다리가 너무 가늘면 버티지 못한다.
 const CUT_PX = 9;
-const ndcToPx = p => ({ x: (p.x + 1) / 2 * innerWidth, y: (1 - p.y) / 2 * innerHeight });
-const pxToNdc = p => ({ x: p.x / innerWidth * 2 - 1, y: 1 - p.y / innerHeight * 2 });
+const scrW = () => (actor ? actor.w : innerWidth), scrH = () => (actor ? actor.h : innerHeight);
+const ndcToPx = p => ({ x: (p.x + 1) / 2 * scrW(), y: (1 - p.y) / 2 * scrH() });
+const pxToNdc = p => ({ x: p.x / scrW() * 2 - 1, y: 1 - p.y / scrH() * 2 });
 function simplifyPath(pts, eps) {
   if (pts.length < 3) return pts;
   const keep = new Uint8Array(pts.length); keep[0] = keep[pts.length - 1] = 1;
@@ -469,7 +850,7 @@ function carve(pathNdc) {
   if (src.length) samp.push(src[src.length - 1]);
   if (samp.length < 2) return res;
   const who = samp.map(sp => {
-    const hit = world.castRay(new RAPIER.Ray(E, rayDir(pxToNdc(sp))), 3000, true, undefined, SEE_GROUPS, undefined, player.aboard?.P.body);
+    const hit = world.castRay(new RAPIER.Ray(E, rayDir(pxToNdc(sp))), 3000, true, undefined, SEE_GROUPS, undefined, viewBus()?.P.body);
     if (!hit) return null;
     const hd = hit.collider.handle;
     return byCollider.get(hd) || lampByCollider.get(hd) || null;
@@ -506,7 +887,7 @@ function carve(pathNdc) {
         if (!r) { next.push(K); continue; }
         changed = true; used.add(sw); removed += r.removed;
         next.push(...r.parts);
-        if (Math.random() < 0.7) spawnDust(r.center.x, r.center.y - 1, r.center.z, Math.min(10, 2 + Math.ceil(r.removed / 6)), 2);
+        if (Math.random() < 0.7) share('dust', r.center.x, r.center.y - 1, r.center.z, Math.min(10, 2 + Math.ceil(r.removed / 6)), 2);
       }
       parts = next;
     }
@@ -518,7 +899,7 @@ function carve(pathNdc) {
     for (const sw of used) for (const pl of sw.planes) cuts.push({ n: pl.n.clone().transformDirection(inv), p: pL.clone() });
     respawn(P, components(local), cuts);
     res.hit++;
-    if (P.kind === 'bld') addShake(Math.min(0.6, removed / 400), P.mesh.position);
+    if (P.kind === 'bld') shakeAll(Math.min(0.6, removed / 400), P.mesh.position);
   }
   return res;
 }
@@ -695,15 +1076,19 @@ function centerParts(parts) {
   c.divideScalar(vol || 1);
   return { parts: parts.map(pt => ({ ...pt, hull: shiftHull(cloneHull(pt.hull), c) })), c };
 }
+const lampBody = world.createRigidBody(RAPIER.RigidBodyDesc.fixed());
+const lampCollider = L => world.createCollider(RAPIER.ColliderDesc.cuboid(0.15, 3.6, 0.15).setTranslation(L.x, L.y + 3.6, L.z).setCollisionGroups(GR.body)
+  .setActiveEvents(RAPIER.ActiveEvents.CONTACT_FORCE_EVENTS).setContactForceEventThreshold(9.81 * 250), lampBody);
 const ZERO_M = new THREE.Matrix4().makeScale(0, 0, 0);
 function promoteLamp(L) {
   if (L.P) return L.P;
+  tell({ t: 'lamp', i: L.i });
   lampByCollider.delete(L.collider.handle);
   world.removeCollider(L.collider, true);
   for (const m of [lampInst.poles, lampInst.arms, lampInst.heads]) { m.setMatrixAt(L.i, ZERO_M); m.instanceMatrix.needsUpdate = true; }
   const rot = new THREE.Quaternion().setFromAxisAngle(UP, -Math.atan2(L.dz, L.dx));
   const { parts, c } = centerParts(LAMP_PARTS);
-  L.P = createPiece({ parts, off: c.clone(), cuts: [], mats: lampMats, cutIdx: 2, kind: 'lamp', baseY: L.y, pos: new V3(L.x, L.y, L.z).add(c.clone().applyQuaternion(rot)), rot, breakForce: 9.81 * 250 });
+  L.P = createPiece({ id: LAMP_ID + L.i, quiet: true, parts, off: c.clone(), cuts: [], mats: lampMats, cutIdx: 2, kind: 'lamp', baseY: L.y, pos: new V3(L.x, L.y, L.z).add(c.clone().applyQuaternion(rot)), rot, breakForce: 9.81 * 250 });
   return L.P;
 }
 function promoteNear(C, R) { for (const L of lamps) if (!L.P && Math.hypot(L.x - C.x, L.z - C.z) < R) promoteLamp(L); }
@@ -832,11 +1217,10 @@ function makeTree(x, z, r, y0 = BASE_Y) {
     lampInst.poles.setMatrixAt(i, mtx.compose(new V3(x, y + 3.5, z), new THREE.Quaternion(), one));
     lampInst.arms.setMatrixAt(i, mtx.compose(new V3(x + dx * 0.8, y + 6.9, z + dz * 0.8), rot, one));
     lampInst.heads.setMatrixAt(i, mtx.compose(new V3(x + dx * 1.5, y + 6.8, z + dz * 1.5), rot, one));
-    const collider = world.createCollider(RAPIER.ColliderDesc.cuboid(0.15, 3.6, 0.15).setTranslation(x, y + 3.6, z).setCollisionGroups(GR.body)
-      .setActiveEvents(RAPIER.ActiveEvents.CONTACT_FORCE_EVENTS).setContactForceEventThreshold(9.81 * 250), propBody);
-    const L = { i, x, y, z, dx, dz, P: null, collider };
+    const L = { i, x, y, z, dx, dz, P: null, collider: null, m: [lampInst.poles, lampInst.arms, lampInst.heads].map(m => { const o = new THREE.Matrix4(); m.getMatrixAt(i, o); return o; }) };
+    L.collider = lampCollider(L);
     lamps.push(L);
-    lampByCollider.set(collider.handle, L);
+    lampByCollider.set(L.collider.handle, L);
   });
   for (const m of [lampInst.poles, lampInst.arms, lampInst.heads]) { m.castShadow = true; scene.add(m); }
   // 차선과 횡단보도: 길을 따라 휘고 비탈을 따라 기운다
@@ -956,7 +1340,7 @@ function laneOf(h) {
   return p;
 }
 const dirAt = (a, b) => b.clone().sub(a).normalize();
-const carRand = mulberry32(seed + 21);
+let carRand = mulberry32(seed + 21);
 // 지금 향하는 교차로에서 다음 길을 고르고, 회전 곡선과 다음 차선을 이어 붙인다
 function extendPath(car) {
   const lane = laneOf(car.h), pin = lane[lane.length - 1], d1 = dirAt(lane[lane.length - 2], pin);
@@ -988,7 +1372,7 @@ function pathPoint(car, ahead) {
 }
 const RAY_GROUPS = grp(G.BODY, G.BODY | G.PLAYER);
 function carSees(col) {
-  if (col.handle === player.collider.handle) return true;
+  if (col.handle === player.collider.handle || otherCols.has(col.handle)) return true;
   const P = byCollider.get(col.handle);
   return !!P && (P.dynamic || P.kinematic);   // 길 위에 굴러다니는 것, 다른 차, 사람만 신경 쓴다
 }
@@ -1127,8 +1511,8 @@ function spawnBuses() {
       let s = R.len * i / n;
       for (let k = 0; k < 10; k++) { const p = R.at(s); if (Math.hypot(p[0] - start.x, p[1] - start.z) > 35) break; s += 15; }
       const bell = new THREE.MeshStandardMaterial({ color: 0xb01414, emissive: 0xff1a1a, emissiveIntensity: 0 });
-      const c = BUS_SHAPE.c, b = { route: R, s, speed: 0, cruise: 9.5 + carRand(), vel: new V3(), dead: false, yaw: 0, q: new THREE.Quaternion(), o: new V3(), fwd: new V3(1, 0, 0), right: new V3(0, 0, 1),
-        state: 'drive', doors: [0, 0], want: [false, false], target: null, served: null, since: 0, bell: false, bellMat: bell, free: Infinity, blocked: 0, tick: buses.length, t: 0, idle: 0, lastD: null, boarded: null, left: null };
+      const c = BUS_SHAPE.c, b = { i: buses.length, route: R, s, speed: 0, cruise: 9.5 + carRand(), vel: new V3(), dead: false, yaw: 0, q: new THREE.Quaternion(), o: new V3(), fwd: new V3(1, 0, 0), right: new V3(0, 0, 1),
+        state: 'drive', doors: [0, 0], want: [false, false], target: null, served: null, since: 0, bell: false, bellMat: bell, free: Infinity, blocked: 0, tick: buses.length, t: 0, idle: 0, boarded: null, left: null, forBell: false, lastD: new Map(), hold: 0, net: null };
       busPose(b);
       const P = createPiece({ parts: BUS_SHAPE.parts, off: c.clone(), cuts: [], mats: [paint, busGlass, carTire, carCut, carHead, carTail, busInner, busPole, busSeat, bell, busLamp, busSkin], cutIdx: 3, kind: 'bus',
         pos: b.o.clone().add(c.clone().applyQuaternion(b.q)), rot: b.q, kinematic: true, breakForce: 4000 });
@@ -1153,9 +1537,10 @@ function busPose(b) {
 // 버스 기준 좌표(x 앞, z 오른쪽)
 function busLocal(b, p) { const dx = p.x - b.o.x, dz = p.z - b.o.z; return { x: dx * b.fwd.x + dz * b.fwd.z, z: dx * b.right.x + dz * b.right.z }; }
 const stopAlive = st => !!st.P && !st.P.dynamic && pieces.includes(st.P);
-function atStop(st) {
-  if (player.dead || player.aboard || onTitle() || opening.active) return false;
-  const p = player.body.translation(), l = busPlan.local(st, p.x, p.z);
+const atStop = st => !(player.dead || player.aboard || onTitle() || opening.active) && inStop(st, player.body.translation());
+const anyAt = st => crowd().some(c => !c.bus && inStop(st, c.p));
+function inStop(st, p) {
+  const l = busPlan.local(st, p.x, p.z);
   return l.along > -12 && l.along < 5 && l.out > -0.6 && l.out < 7;
 }
 function nextStop(b) {
@@ -1171,11 +1556,13 @@ function busLook(b) {
   const f = b.route.at(b.s + WHEELBASE), front = new V3(f[0], 0, f[1]).addScaledVector(b.fwd, 2.7);
   front.y = groundH(front.x, front.z) + 0.8;
   // 인도에 서 있는 사람은 지나쳐도 된다: 노선에서 차 반 폭 안에 있을 때만 막힌 것으로 본다
-  const p = player.body.translation();
-  let near = Infinity;
-  for (let s = 6; s < 34; s += 1) { const q = b.route.at(b.s + s); near = Math.min(near, Math.hypot(q[0] - p.x, q[1] - p.z)); }
+  const near = new Map(crowd().filter(c => !c.bus).map(c => {
+    let m = Infinity;
+    for (let s = 6; s < 34; s += 1) { const q = b.route.at(b.s + s); m = Math.min(m, Math.hypot(q[0] - c.p.x, q[1] - c.p.z)); }
+    return [c.h, m];
+  }));
   const pred = col => {
-    if (col.handle === player.collider.handle) return near < 1.5;
+    if (near.has(col.handle)) return near.get(col.handle) < 1.5;
     if (b.blocked > 4 && byCollider.get(col.handle)?.kinematic) return false;
     return carSees(col);
   };
@@ -1193,31 +1580,35 @@ function updateBuses(dt) {
   for (let n = buses.length - 1; n >= 0; n--) {
     const b = buses[n], P = b.P;
     if (b.dead || P.dynamic || !pieces.includes(P)) { buses.splice(n, 1); continue; }
-    const mine = player.aboard === b;
-    if (b.state === 'drive') driveBus(b, dt, mine);
-    else if (b.state === 'open') waitBus(b, dt, mine);
+    if (b.state === 'drive') driveBus(b, dt);
+    else if (b.state === 'open') waitBus(b, dt);
     else if (b.doors[0] <= 0 && b.doors[1] <= 0) { b.state = 'drive'; b.served = b.target; b.target = null; b.since = 0; }
-    b.doors.forEach((d, i) => {
-      const e = clamp(d + (b.want[i] ? dt : -dt) / 0.9, 0, 1);
-      if (e === d) return;
-      b.doors[i] = e;
-      for (const m of b.leaves[i]) { m.position.x = m.userData.x + m.userData.sg * 0.6 * e; m.position.z = m.userData.z + 0.07 * Math.min(1, e * 5); }
-    });
-    busPose(b);
-    b.vel.set(1, 0, 0).applyQuaternion(b.q).multiplyScalar(b.speed);
-    const bp = b.o.clone().add(BUS_SHAPE.c.clone().applyQuaternion(b.q));
-    P.body.setNextKinematicTranslation(bp);
-    P.body.setNextKinematicRotation({ x: b.q.x, y: b.q.y, z: b.q.z, w: b.q.w });
-    P.mesh.position.copy(bp); P.mesh.quaternion.copy(b.q);
+    placeBus(b, dt);
     if (cracks.length && [-3.5, 0, 3.5].some(k => overGap(b.o.x + b.fwd.x * k, b.o.z + b.fwd.z * k, 0.3))) makeDynamic(P, b.vel.clone());
   }
 }
-function driveBus(b, dt, mine) {
+// 문과 차체를 지금 상태대로 놓는다
+function placeBus(b, dt) {
+  const P = b.P;
+  b.doors.forEach((d, i) => {
+    const e = clamp(d + (b.want[i] ? dt : -dt) / 0.9, 0, 1);
+    if (e === d) return;
+    b.doors[i] = e;
+    for (const m of b.leaves[i]) { m.position.x = m.userData.x + m.userData.sg * 0.6 * e; m.position.z = m.userData.z + 0.07 * Math.min(1, e * 5); }
+  });
+  busPose(b);
+  b.vel.set(1, 0, 0).applyQuaternion(b.q).multiplyScalar(b.speed);
+  const bp = b.o.clone().add(BUS_SHAPE.c.clone().applyQuaternion(b.q));
+  P.body.setNextKinematicTranslation(bp);
+  P.body.setNextKinematicRotation({ x: b.q.x, y: b.q.y, z: b.q.z, w: b.q.w });
+  P.mesh.position.copy(bp); P.mesh.quaternion.copy(b.q);
+}
+function driveBus(b, dt) {
   if ((b.tick++ & 3) === 0) busLook(b);
   if (b.served && b.since > 25) b.served = null;
   const nx = nextStop(b);
   if (nx && nx.gap < 80) {
-    const want = mine ? b.bell : atStop(nx.stop);
+    const want = b.bell || anyAt(nx.stop);
     if (b.target && b.target !== nx.stop) b.target = null;
     if (!b.target && want && nx.gap > b.speed * b.speed / 8 - 0.3) b.target = nx.stop;    // 이미 너무 가까우면 다음 정거장에서
     else if (b.target && !want && nx.gap > 10) b.target = null;
@@ -1232,35 +1623,42 @@ function driveBus(b, dt, mine) {
   if (b.blocked > 6) b.blocked = 0;
   let go = b.speed * dt;
   if (b.target && nx.gap <= go + 0.05) {
-    go = nx.gap; b.speed = 0; b.state = 'open'; b.t = b.idle = 0; b.lastD = b.boarded = b.left = null;
-    b.want = [true, mine]; b.bell = false; b.bellMat.emissiveIntensity = 0;
+    go = nx.gap; b.speed = 0; b.state = 'open'; b.t = b.idle = 0; b.boarded = b.left = null; b.lastD.clear(); b.hold = 0;
+    b.forBell = b.bell; b.want = [true, b.bell]; b.bell = false; b.bellMat.emissiveIntensity = 0;
     sfx.busDoor(b.P.mesh.position, true);
   }
   b.s = mod(b.s + go, b.route.len); b.since += go;
 }
-function waitBus(b, dt, mine) {
+function waitBus(b, dt) {
   b.t += dt;
-  const near = atStop(b.target);
-  if (b.left !== null) b.idle = b.t - b.left > 1.5 ? 99 : 0;
-  else if (b.boarded !== null) b.idle = b.t - b.boarded > 1.1 ? 99 : 0;
-  else if (mine) b.idle = b.t > 10 ? 99 : 0;                                  // 벨을 눌러 놓고 안 내려도 마냥 기다리진 않는다
-  else {
-    // 탈 기미: 앞문 쪽으로 다가오는가
-    const l = busLocal(b, player.body.translation()), d = Math.hypot(l.x - 4, l.z - 1.6), closing = b.lastD !== null && (b.lastD - d) / dt > 0.6;
-    b.lastD = d;
-    if (closing && near) b.idle = Math.max(0, b.idle - dt * 2); else b.idle += dt * (!near ? 3 : d < 2 ? 0.6 : 1);
-    if (b.t > 25) b.idle = 99;
+  // 탈 기미: 정거장에 있는 누군가가 앞문 쪽으로 다가오는가
+  let near = false, close = 9;
+  for (const c of crowd()) {
+    if (c.bus || !inStop(b.target, c.p)) { b.lastD.delete(c.n); continue; }
+    near = true;
+    const l = busLocal(b, c.p), d = Math.hypot(l.x - 4, l.z - 1.6), was = b.lastD.get(c.n);
+    close = Math.min(close, d); b.lastD.set(c.n, d);
+    if (was !== undefined && (was - d) / dt > 0.6) b.hold = 0.35;       // 남의 움직임은 띄엄띄엄 오므로 잠깐 이어 준다
   }
+  b.hold = Math.max(0, b.hold - dt);
+  // 탈 사람이 탔거나 내릴 사람이 내렸으면 곧 출발한다(벨을 누른 사람이 아직 안 내렸으면 조금 더 기다린다)
+  const last = Math.max(b.left === null ? -1 : b.left + 1.5, b.boarded === null || (b.forBell && b.left === null && b.t < 6) ? -1 : b.boarded + 1.1);
+  if (b.hold > 0) b.idle = Math.max(0, b.idle - dt * 2);
+  else if (last >= 0) b.idle = b.t > last ? 99 : 0;
+  else if (b.forBell) b.idle = b.t > 10 ? 99 : 0;                              // 벨을 눌러 놓고 안 내려도 마냥 기다리진 않는다
+  else b.idle += dt * (!near ? 3 : close < 2 ? 0.6 : 1);
+  if (b.t > 25) b.idle = 99;
   if (b.idle > 5 && b.t > 1.5) {
     b.state = 'close'; b.want = [false, false]; sfx.busDoor(b.P.mesh.position, false);
-    if (near && b.boarded === null && b.left === null) toast('버스가 그냥 떠난다');
+    if (atStop(b.target) && b.boarded === null && b.left === null) toast('버스가 그냥 떠난다');
   }
 }
 function ringBell() {
   const b = player.aboard;
   if (!b || b.state !== 'drive' || b.bell) return;
   b.bell = true; b.bellMat.emissiveIntensity = 1.6;
-  sfx.busBell();
+  sfx.busBell(); player.rangAt = performance.now();
+  if (mirror()) net.send({ t: 'bell', i: b.i });
 }
 // ---------- 타고 내리기: 타고 있는 동안은 버스 안 좌표로 움직인다 ----------
 function tryBoard(mv) {
@@ -1276,6 +1674,7 @@ function tryBoard(mv) {
     player.ease.copy(camera.position); player.easing = true; player.easeOff = null;
     player.collider.setEnabled(false); player.grounded = false; player.vy = 0; player.np = null;
     b.boarded = b.t; b.left = null; b.said = null;
+    if (mirror()) net.send({ t: 'board', i: b.i });
     sfx.busBeep(b.P.mesh.position);
     toast(`${b.route.no}번 버스를 탔다 — 내리려면 E 키로 벨`);
     return true;
@@ -1292,7 +1691,8 @@ function leaveBus(spot) {
   player.body.setTranslation(t, true); player.body.setNextKinematicTranslation(t);
   player.ease.copy(camera.position); player.easing = true; player.easeOff = null;
   camera.position.set(t.x, t.y + EYE_OFF, t.z);
-  b.left = b.t;
+  b.left = b.t; player.leftAt = performance.now();
+  if (mirror()) net.send({ t: 'alight', i: b.i });
 }
 const BUS_ROOM = [[-4.3, 3.1, -0.4, 0.4], [2.9, 4.5, -0.05, 1.0], [-0.75, 0.35, -0.95, 1.0]];   // 통로, 앞문 앞, 뒷문 앞
 const inRoom = (x, z) => BUS_ROOM.some(([a, b, c, d]) => x >= a && x <= b && z >= c && z <= d);
@@ -1358,7 +1758,7 @@ function busHud(now) {
 // ---------- 먼지 / 흔들림 ----------
 let shake = 0;
 function addShake(amount, pos) {
-  const d = pos ? camera.position.distanceTo(pos) : 50;
+  const d = pos ? eye.position.distanceTo(pos) : 50;
   shake = Math.min(2.5, shake + amount * clamp(90 / d, 0.08, 1));
 }
 const dustTex = (() => {
@@ -1437,6 +1837,19 @@ const fx = [];
 function randAxis(scale) { return new V3(Math.random() - 0.5, Math.random() - 0.5, Math.random() - 0.5).normalize().multiplyScalar(scale); }
 
 // ---------- 마법 ----------
+// 마법은 쓴 사람의 눈에서 나간다. 손님이 쓴 마법은 방장이 그 사람의 시점을 잠깐 빌려 부린다.
+let actor = null;
+const eye = { position: new V3(), matrixWorld: new THREE.Matrix4() };      // 내 눈과 귀(빌린 시점과 상관없이)
+const viewBus = () => (actor ? actor.bus : player.aboard);
+const myView = () => ({ p: arr(camera.position), q: [camera.quaternion.x, camera.quaternion.y, camera.quaternion.z, camera.quaternion.w], a: camera.aspect, w: innerWidth, h: innerHeight, b: player.aboard ? player.aboard.i : -1 });
+function withView(v, fn) {
+  const p = camera.position.clone(), q = camera.quaternion.clone(), a = camera.aspect;
+  const set = (pp, qq, aa) => { camera.position.copy(pp); camera.quaternion.copy(qq); camera.aspect = aa; camera.updateProjectionMatrix(); camera.updateMatrixWorld(true); };
+  scene.updateMatrixWorld();
+  actor = { w: v.w, h: v.h, bus: buses.find(b => b.i === v.b) || null };
+  set(vec(v.p), new THREE.Quaternion(...v.q), clamp(v.a || 1.6, 0.3, 5));
+  try { fn(); } finally { actor = null; set(p, q, a); }
+}
 const raycaster = new THREE.Raycaster();
 function rayDir(ndc) { return new V3(ndc.x, ndc.y, 0.5).unproject(camera).sub(camera.position).normalize(); }
 function groundPoint(ndc) {
@@ -1465,15 +1878,18 @@ function distSeg(px, pz, a, b) {
   const u = clamp(((px - a.x) * abx + (pz - a.z) * abz) / l2, 0, 1);
   return { d: Math.hypot(px - (a.x + abx * u), pz - (a.z + abz * u)), qx: a.x + abx * u, qz: a.z + abz * u };
 }
-function crack(P0, F, s) {
-  P0 = P0.clone().setY(0);
+let nextCrack = 1;
+function crack(P0, F, s, given) {
+  if (P0) P0 = P0.clone().setY(0);
   const L = 40 + 200 * s, n = Math.ceil(L / 5), speed = 60 + 100 * s;
-  const perp = new V3(-F.z, 0, F.x);
-  const pts = [];
+  const pts = given ? given.pts.map(([x, z]) => new V3(x, 0, z)) : [], perp = given ? null : new V3(-F.z, 0, F.x);
   let off = 0;
-  for (let i = 0; i <= n; i++) { off += (Math.random() - 0.5) * 2.4; pts.push(P0.clone().addScaledVector(F, i * 5).addScaledVector(perp, off)); }
+  if (!given) for (let i = 0; i <= n; i++) { off += (Math.random() - 0.5) * 2.4; pts.push(P0.clone().addScaledVector(F, i * 5).addScaledVector(perp, off)); }
   const lipBody = world.createRigidBody(RAPIER.RigidBodyDesc.fixed());
-  const C = { segs: [] };
+  const def = given ? { t: 'crack', id: given.id, s, pts: given.pts } : { t: 'crack', id: nextCrack, s, pts: pts.map(p => [r4(p.x), r4(p.z)]) };
+  nextCrack = Math.max(nextCrack, def.id + 1);
+  if (!given) tell(def);
+  const C = { segs: [], def, meshes: [], lip: lipBody };
   cracks.push(C);
   const segs = [];
   for (let i = 0; i < n; i++) {
@@ -1481,7 +1897,7 @@ function crack(P0, F, s) {
     const hw = (1 + 4 * s) * (1 - (i / n) * 0.7);
     segs.push({ a, b, hw, at: (i * 5) / speed, on: false });
   }
-  let t = 0;
+  let t = given?.instant ? 1e6 : 0;
   fx.push(dt => {
     t += dt;
     for (const sg of segs) {
@@ -1496,7 +1912,7 @@ function crack(P0, F, s) {
       const geo = new THREE.PlaneGeometry(1, 1, 4, 6), gp = geo.attributes.position;
       for (let i = 0; i < gp.count; i++) { const q = at(gp.getX(i) * len, -gp.getY(i) * sg.hw * 2); gp.setXYZ(i, q.x, surfaceY(q.x, q.z) + 0.2, q.z); }
       geo.computeBoundingSphere();
-      scene.add(new THREE.Mesh(geo, crackMat));
+      const gap = new THREE.Mesh(geo, crackMat); scene.add(gap); C.meshes.push(gap);
       // 틈 가장자리: 비탈을 따라가는 기둥들
       const W = [0, 3, 8, 14, 21];
       for (const side of [-1, 1]) for (let k = 0; k < W.length - 1; k++) {
@@ -1508,7 +1924,8 @@ function crack(P0, F, s) {
         if (cd) world.createCollider(cd.setCollisionGroups(GR.lip).setFriction(0.9), lipBody);
       }
       C.segs.push(sg);
-      spawnDust(mx, groundH(mx, mz) + 0.5, mz, 6, 4);
+      if (!given?.instant) spawnDust(mx, groundH(mx, mz) + 0.5, mz, 6, 4);
+      if (mirror()) continue;                                // 건물이 무너지는 것은 방장이 알려 준다
       // 틈 근처 건물은 기초가 끊어진다
       const reach = 4 + 10 * s;
       promoteNear({ x: mx, z: mz }, sg.hw + reach + 2);
@@ -1554,6 +1971,7 @@ function aimAt(ndc, promote = true) {
   raycaster.setFromCamera(new THREE.Vector2(ndc.x, ndc.y), camera);
   const hit = raycaster.intersectObjects([...aimMeshes(), lampInst.poles, lampInst.heads], false)[0];
   if (hit && hit.object.userData.P) return { P: hit.object.userData.P, point: hit.point.clone() };
+  if (mirror()) promote = false;
   if (hit && (hit.object === lampInst.poles || hit.object === lampInst.heads)) {
     const L = lamps[hit.instanceId];
     if (L && promote) return { P: promoteLamp(L), point: hit.point.clone() };
@@ -1562,7 +1980,7 @@ function aimAt(ndc, promote = true) {
   let best = null, bd = 0.035;
   const q = new V3();
   for (const P of pieces) {
-    if (player.aboard?.P === P) continue;
+    if (viewBus()?.P === P) continue;
     q.copy(P.mesh.position).project(camera);
     if (q.z > 1) continue;
     const d = Math.hypot(q.x - ndc.x, q.y - ndc.y);
@@ -1590,10 +2008,12 @@ function crumple(A, B, s) {
     const dd = P.mesh.position.distanceTo(point);
     later(dd / 80, () => { if (pieces.includes(P) && !P.busy) crumplePiece(P, F, clamp(0.35 + 0.55 * s, 0.2, 0.95)); });
   }
-  addShake(0.4 + 0.6 * s, point);
+  shakeAll(0.4 + 0.6 * s, point);
 }
-function crumplePiece(P, F, k) {
-  if (P.kind !== 'bld') return crumpleParts(P, F, k);
+function crumplePiece(P, F, k, ph = Math.random() * 100, nid = nextId++) {
+  P.anim = { t: 'crumple', id: P.id, F: arr(F), k, ph, nid };
+  tell(P.anim); pending.set(nid, P);
+  if (P.kind !== 'bld') return crumpleParts(P, F, k, ph, nid);
   P.busy = true;
   markBroken(P.orig);
   P.mesh.updateMatrixWorld();
@@ -1615,7 +2035,6 @@ function crumplePiece(P, F, k) {
   const from = Float32Array.from(pos.array), to = new Float32Array(pos.array.length);
   const inv = new THREE.Quaternion().copy(P.mesh.quaternion).invert();
   const Fl = F.clone().applyQuaternion(inv); Fl.y = 0; Fl.normalize();
-  const ph = Math.random() * 100;
   const bottom = bb.min.y;
   for (let i = 0; i < pos.count; i++) {
     const x = from[i * 3] - ctr.x, y = from[i * 3 + 1], z = from[i * 3 + 2] - ctr.z;
@@ -1639,7 +2058,9 @@ function crumplePiece(P, F, k) {
   spawnDust(P.mesh.position.x, groundH(P.mesh.position.x, P.mesh.position.z) + 1, P.mesh.position.z, 14, P.r * 2);
   let t = 0;
   const dur = 0.9 + size.y / 120;
-  fx.push(dt => {
+  let done = false;
+  const tick = dt => {
+    if (done) return false;
     t += dt;
     const p = Math.min(1, t / dur), e = p < 0.5 ? 2 * p * p : 1 - (-2 * p + 2) ** 2 / 2;
     for (let i = 0; i < pos.array.length; i++) pos.array[i] = from[i] + (to[i] - from[i]) * e;
@@ -1647,6 +2068,8 @@ function crumplePiece(P, F, k) {
     geo.computeVertexNormals();
     if (Math.random() < 0.3) spawnDust(P.mesh.position.x, groundH(P.mesh.position.x, P.mesh.position.z) + 1 + Math.random() * size.y * (1 - 0.6 * k), P.mesh.position.z, 2, P.r);
     if (p < 1) return true;
+    done = true; pending.delete(nid); P.anim = null;
+    if (gone.has(nid)) { removePiece(P, true); return false; }
     // 다 구겨진 모양으로 물리 몸체를 바꾼다
     if (!pieces.includes(P)) return false;
     const pts = [];
@@ -1659,16 +2082,18 @@ function crumplePiece(P, F, k) {
     const posW = c.clone().applyQuaternion(P.mesh.quaternion).add(P.mesh.position), rot = P.mesh.quaternion.clone();
     const wasDyn = P.dynamic;
     P.mesh.geometry = new THREE.BufferGeometry();
-    removePiece(P);
-    createPiece({ hull: h, parts: [{ hull: h, side: sideI, top: topI, uv: P.parts[0].uv }], off: P.off.clone().add(c), cuts: P.cuts, pal: P.pal, orig: P.orig, kind: P.kind, cutIdx: P.cutIdx, breakForce: P.breakForce, pos: posW, rot, dynamic: true, geo, mats,
+    removePiece(P, true);
+    createPiece({ id: nid, quiet: true, hull: h, parts: [{ hull: h, side: sideI, top: topI, uv: P.parts[0].uv }], off: P.off.clone().add(c), cuts: P.cuts, pal: P.pal, orig: P.orig, kind: P.kind, cutIdx: P.cutIdx, breakForce: P.breakForce, pos: posW, rot, dynamic: true, geo, mats,
       linvel: wasDyn ? null : new V3(), angvel: null });
     addShake(Math.min(1, size.y / 80), posW);
     return false;
-  });
+  };
+  P.rush = () => { t = dur; tick(0); };                        // 다음 일이 먼저 도착하면 바로 끝낸다
+  fx.push(tick);
 }
 
 // 나무·차·가로등: 상자로 바꾸지 않고, 원래 덩어리들을 그대로 짓누르고 비튼다
-function crumpleParts(P, F, k) {
+function crumpleParts(P, F, k, ph, nid) {
   P.busy = true;
   markBroken(P.orig);
   P.mesh.updateMatrixWorld();
@@ -1678,7 +2103,7 @@ function crumpleParts(P, F, k) {
   const Fl = F.clone().applyQuaternion(P.mesh.quaternion.clone().invert()); Fl.y = 0;
   if (Fl.lengthSq() < 1e-6) Fl.set(1, 0, 0);
   Fl.normalize();
-  const ph = Math.random() * 100, big = Math.max(size.x, size.y, size.z), sc = 6 / Math.max(2, big);
+  const big = Math.max(size.x, size.y, size.z), sc = 6 / Math.max(2, big);
   const amp = Math.min(2.2, Math.max(size.x, size.z) * 0.2) * k;
   const warp = v => {
     const x = v.x - ctr.x, y = v.y, z = v.z - ctr.z, t = (y - bottom) / (size.y || 1);
@@ -1701,13 +2126,17 @@ function crumpleParts(P, F, k) {
   spawnDust(P.mesh.position.x, groundH(P.mesh.position.x, P.mesh.position.z) + 1, P.mesh.position.z, 5, Math.max(1, P.r));
   let t = 0;
   const dur = 0.5 + size.y / 40;
-  fx.push(dt => {
+  let done = false;
+  const tick = dt => {
+    if (done) return false;
     t += dt;
     const p = Math.min(1, t / dur), e = p < 0.5 ? 2 * p * p : 1 - (-2 * p + 2) ** 2 / 2;
     for (let i = 0; i < pos.array.length; i++) pos.array[i] = from[i] + (to[i] - from[i]) * e;
     pos.needsUpdate = true;
     geo.computeVertexNormals();
     if (p < 1) return true;
+    done = true; pending.delete(nid); P.anim = null;
+    if (gone.has(nid)) { removePiece(P, true); return false; }
     if (!pieces.includes(P)) return false;
     // 다 구겨진 모양 그대로, 덩어리마다 물리 몸체를 다시 만든다(잎은 잎, 줄기는 줄기)
     const parts = [];
@@ -1718,11 +2147,13 @@ function crumpleParts(P, F, k) {
     const posW = cp.c.clone().applyQuaternion(P.mesh.quaternion).add(P.mesh.position), rot = P.mesh.quaternion.clone();
     const wasDyn = P.dynamic;
     P.mesh.geometry = new THREE.BufferGeometry();
-    removePiece(P);
-    createPiece({ parts: cp.parts, off: P.off.clone().add(cp.c), cuts: P.cuts, pal: P.pal, orig: P.orig, kind: P.kind, cutIdx: P.cutIdx, breakForce: P.breakForce,
+    removePiece(P, true);
+    createPiece({ id: nid, quiet: true, parts: cp.parts, off: P.off.clone().add(cp.c), cuts: P.cuts, pal: P.pal, orig: P.orig, kind: P.kind, cutIdx: P.cutIdx, breakForce: P.breakForce,
       pos: posW, rot, dynamic: true, geo, mats: P.mats, linvel: wasDyn ? null : new V3(), angvel: null });
     return false;
-  });
+  };
+  P.rush = () => { t = dur; tick(0); };                        // 다음 일이 먼저 도착하면 바로 끝낸다
+  fx.push(tick);
 }
 
 // 폭발: 건물 안쪽 한 점에서 터진다. 건물은 여러 조각으로 쪼개져 바깥으로 날아가고, 주변 건물도 밀린다.
@@ -1733,13 +2164,7 @@ function cutPoints(pts, n, p) {
     if (d[i] * d[j] < 0) inter.push(pts[i].clone().lerp(pts[j], d[i] / (d[i] - d[j])));
   return [pts.filter((_, i) => d[i] > 0).concat(inter), pts.filter((_, i) => d[i] < 0).concat(inter)];
 }
-function explode(A, B, s) {
-  const { P: hitP, point } = aimAt(A);
-  const center = hitP ? hitP.mesh.position.clone() : point.clone().setY(point.y + 3);
-  if (hitP) {
-    const bb = new THREE.Box3().setFromObject(hitP.mesh);
-    center.y = clamp(point.y, bb.min.y + 2, bb.max.y - 2);
-  }
+function blastFx(center, s) {
   // 섬광과 불꽃
   const flash = new THREE.PointLight(0xffa64d, 0, 200, 1.6);
   flash.position.copy(center);
@@ -1762,8 +2187,23 @@ function explode(A, B, s) {
     const v = randAxis(8 + 25 * s * Math.random());
     fireP.spawn(center.x, center.y, center.z, v.x, v.y, v.z, 0.4 + Math.random() * 0.6);
   }
-  spawnDust(center.x, center.y, center.z, 50, 8);
-  addShake(1 + 1.2 * s, center);
+}
+function splashFx(x, z, R, vol) {
+  sfx.splash({ x, y: SEA_Y, z }, Math.cbrt(vol) / 4);
+  const n = Math.min(60, 6 + Math.cbrt(vol) * 4);
+  for (let k = 0; k < n; k++) splashP.spawn(x + (Math.random() - 0.5) * R, SEA_Y + 0.2, z + (Math.random() - 0.5) * R,
+    (Math.random() - 0.5) * 6, 4 + Math.random() * 9, (Math.random() - 0.5) * 6, 1 + Math.random() * 1.2);
+}
+function explode(A, B, s) {
+  const { P: hitP, point } = aimAt(A);
+  const center = hitP ? hitP.mesh.position.clone() : point.clone().setY(point.y + 3);
+  if (hitP) {
+    const bb = new THREE.Box3().setFromObject(hitP.mesh);
+    center.y = clamp(point.y, bb.min.y + 2, bb.max.y - 2);
+  }
+  share('boom', center.x, center.y, center.z, s);
+  share('dust', center.x, center.y, center.z, 50, 8);
+  shakeAll(1 + 1.2 * s, center);
   const speed = 10 + 30 * s;
   promoteNear(center, 8 + 26 * s);
   const near = piecesNear(center, 8 + 26 * s);
@@ -1832,6 +2272,8 @@ function disintegrate(A, B, s) {
   for (const P of family(hitP)) later(P.mesh.position.distanceTo(point) / 40, () => { if (pieces.includes(P) && !P.busy) ashPiece(P, wind); });
 }
 function ashPiece(P, wind) {
+  P.anim = { t: 'ash', id: P.id, w: arr(wind) };
+  tell(P.anim);
   P.busy = true;
   markBroken(P.orig);
   for (const ch of [...P.mesh.children]) P.mesh.remove(ch);
@@ -1862,9 +2304,9 @@ function ashPiece(P, wind) {
 function shockwave(C, F, s) {
   const R = 12 + 42 * s;
   promoteNear(C, R);
-  ringFx(C, R, 0x8fe9ff);
-  spawnDust(C.x, C.y + 1, C.z, 40, 10);
-  addShake(0.6 + s, C);
+  ringAll(C, R, 0x8fe9ff);
+  share('dust', C.x, C.y + 1, C.z, 40, 10);
+  shakeAll(0.6 + s, C);
   for (const P of pieces.slice()) {
     const dx = P.mesh.position.x - C.x, dz = P.mesh.position.z - C.z, dd = Math.hypot(dx, dz);
     if (dd > R) continue;
@@ -1877,15 +2319,15 @@ function shockwave(C, F, s) {
 }
 function levitate(C, s) {
   const R = 10 + 28 * s;
-  ringFx(C, R, 0xd7a6ff);
-  addShake(0.4 + 0.6 * s, C);
+  ringAll(C, R, 0xd7a6ff);
+  shakeAll(0.4 + 0.6 * s, C);
   for (const P of pieces.slice()) {
     const dd = Math.hypot(P.mesh.position.x - C.x, P.mesh.position.z - C.z);
     if (dd > R) continue;
     const f = 1 - dd / R;
     later(dd / 60, () => {
       if (!pieces.includes(P)) return;
-      spawnDust(P.mesh.position.x, groundH(P.mesh.position.x, P.mesh.position.z) + 1, P.mesh.position.z, 8, P.r);
+      share('dust', P.mesh.position.x, groundH(P.mesh.position.x, P.mesh.position.z) + 1, P.mesh.position.z, 8, P.r);
       makeDynamic(P, new V3((Math.random() - 0.5) * 2, 6 + 14 * s * f + Math.random() * 3, (Math.random() - 0.5) * 2), randAxis(0.1 + 0.4 * Math.random()));
       P.floatT = 1.2 + Math.random() * 1.3 + s;
       P.body.setGravityScale(0, true);
@@ -1899,7 +2341,7 @@ function rift(C, axis, s) {
   crack(C, perp.clone().negate(), s * 0.9);
   const R = 15 + 45 * s;
   promoteNear(C, R * 1.2);
-  addShake(0.8 + s, C);
+  shakeAll(0.8 + s, C);
   for (const P of pieces.slice()) {
     const rx = P.mesh.position.x - C.x, rz = P.mesh.position.z - C.z;
     const along = rx * axis.x + rz * axis.z, side = Math.abs(rx * perp.x + rz * perp.z);
@@ -1912,9 +2354,9 @@ function rift(C, axis, s) {
 function crush(C, s) {
   const R = 12 + 36 * s;
   promoteNear(C, R);
-  ringFx(C, R, 0xff9b6b, true);
-  spawnDust(C.x, C.y + 1, C.z, 40, 12);
-  addShake(0.8 + s, C);
+  ringAll(C, R, 0xff9b6b, true);
+  share('dust', C.x, C.y + 1, C.z, 40, 12);
+  shakeAll(0.8 + s, C);
   for (const P of pieces.slice()) {
     const dx = C.x - P.mesh.position.x, dz = C.z - P.mesh.position.z, dd = Math.hypot(dx, dz);
     if (dd > R) continue;
@@ -1941,18 +2383,29 @@ function camFwd() {
   return f.lengthSq() < 1e-6 ? new V3(0, 0, -1) : f.normalize();
 }
 // o: { at } 노린 지점(화면 좌표 -1~1) 또는 { A, B } 선의 두 끝. 세기는 손 속도와 상관없다.
+const CAST_SFX = { cut: () => sfx.slice(), explode: p => sfx.boom(p, 1), crumple: p => sfx.crunch(p, 1.2), quake: p => sfx.rumble(p), wave: () => sfx.whump(), ash: p => sfx.ash(p), apart: p => sfx.rumble(p), together: p => sfx.crunch(p, 2) };
+function castSfx(kind, pos) { if (pos && !['explode', 'crumple', 'quake', 'ash'].includes(kind) && pos.distanceTo(eye.position) > 45) return; CAST_SFX[kind]?.(pos || null); }
 function cast(kind, o) {
   if (player.dead || opening.active) return;
+  castSfx(kind);
+  if (kind === 'cut') slashes.push({ path: o.path, t0: performance.now() });
+  if (!mirror()) { runCast(kind, o, net.n, null); return; }
+  const pt = q => q && { x: r4(q.x), y: r4(q.y) };
+  net.send({ t: 'cast', kind, o: { at: pt(o.at), A: pt(o.A), B: pt(o.B), path: o.path?.map(pt), s: o.s }, v: myView() });
+}
+// 마법의 결과는 방장(또는 혼자일 때 나)이 정한다. v: 손님이 썼다면 그 사람의 시점
+function runCast(kind, o, n, v) {
+  tell({ t: 'act', n, kind });
+  if (v) { const r = playerOf(n); r.act = 0.9; r.kind = kind; castSfx(kind, r.cur); withView(v, () => applyCast(kind, o, n)); } else applyCast(kind, o, n);
+}
+function applyCast(kind, o, n) {
   const before = broken.size;
   let extra = '';
   const at = o.at || (o.path ? o.path[Math.floor(o.path.length / 2)] : { x: (o.A.x + o.B.x) / 2, y: (o.A.y + o.B.y) / 2 });
   const s = o.s ?? 0.7;
-  ({ cut: sfx.slice, explode: () => sfx.boom(null, 1), crumple: () => sfx.crunch(null, 1.2), quake: () => sfx.rumble(null), wave: sfx.whump, ash: () => sfx.ash(null),
-    apart: () => sfx.rumble(null), together: () => sfx.crunch(null, 2) })[kind]?.();
   if (kind === 'cut') {
     const r = carve(o.path);
     if (!r.hit) extra = ' — 빗나감';
-    slashes.push({ path: o.path, t0: performance.now() });
   } else if (kind === 'explode') explode(at, at, s);
   else if (kind === 'crumple') crumple(at, at, s);
   else if (kind === 'quake') crack(groundPoint(at), camFwd(), s);
@@ -1960,7 +2413,7 @@ function cast(kind, o) {
   else if (kind === 'ash') disintegrate(at, at, s);
   else if (kind === 'apart') rift(groundPoint(at), worldDir(o.A, o.B), s);
   else if (kind === 'together') crush(groundPoint(at), s);
-  setTimeout(() => logLine(GESTURE_NAMES[kind], EFFECT_NAMES[kind], broken.size - before, extra, 'R'), 1200);
+  setTimeout(() => { if (n === net.n) logLine(GESTURE_NAMES[kind], EFFECT_NAMES[kind], broken.size - before, extra, 'R'); else net.sendTo(n, { t: 'log', kind, c: broken.size - before, x: extra }); }, 1200);
 }
 // 왼쪽 아래 기록: 무엇을 했고 무엇이 무너졌나(잠시 뒤 사라진다)
 function logLine(what, effName, n, extra, side) {
@@ -1980,17 +2433,21 @@ const EYE_OFF = 0.75;
 const player = {
   body: world.createRigidBody(RAPIER.RigidBodyDesc.kinematicPositionBased().setTranslation(plan.start.x, groundH(plan.start.x, plan.start.z) + 1.1, plan.start.z)),
   vy: 0, grounded: false, dead: false, gap: false, deadT: 0,
-  np: null, aboard: null, seat: null, ease: new V3(), easing: false, easeOff: null,
+  np: null, aboard: null, seat: null, ease: new V3(), easing: false, easeOff: null, rangAt: -1e9, leftAt: -1e9,
 };
-player.collider = world.createCollider(RAPIER.ColliderDesc.capsule(0.55, 0.3).setCollisionGroups(GR.player), player.body);
+player.collider = world.createCollider(RAPIER.ColliderDesc.capsule(0.55, 0.3).setCollisionGroups(GR.player).setActiveCollisionTypes(RAPIER.ActiveCollisionTypes.ALL), player.body);
 const cc = world.createCharacterController(0.02);
 cc.enableAutostep(0.45, 0.2, true);
 cc.enableSnapToGround(0.3);
 cc.setApplyImpulsesToDynamicBodies(true);
 cc.setMaxSlopeClimbAngle(50 * Math.PI / 180);
 baseYaw = plan.start.yaw;
+matId(lampMats);
+vehicleId = nextId; vehicleMat = matList.length;
 spawnBuses();
 spawnCars(36);
+live = true; nextId = DYN_ID;
+for (const o of initial) o.kids = byId.get(o.id).mesh.children.slice();
 
 function die(msg) {
   if (player.dead) return;
@@ -2000,14 +2457,14 @@ function die(msg) {
   $('deadMsg').textContent = msg;
   $('deadBroken').textContent = broken.size;
   $('deadTime').textContent = clockText();
-  setTimeout(() => $('dead').classList.add('on'), 900);
+  setTimeout(() => { if (player.dead) $('dead').classList.add('on'); }, 900);
   document.exitPointerLock?.();
 }
 const WALK = 6, RUN = 11.5, JUMP = 7.2;
 const running = () => keys.has('ShiftLeft') || keys.has('ShiftRight');
 function walkDir() {
   const mv = new V3();
-  if (mode !== 'move') return mv;
+  if (mode !== 'move' || paused) return mv;
   const fwd = new V3(-Math.sin(baseYaw), 0, -Math.cos(baseYaw)), right = new V3(-fwd.z, 0, fwd.x);
   if (keys.has('KeyW')) mv.add(fwd);
   if (keys.has('KeyS')) mv.sub(fwd);
@@ -2027,10 +2484,17 @@ function updatePlayer(dt) {
   if (gap !== player.gap) { player.gap = gap; player.collider.setCollisionGroups(gap ? GR.playerGap : GR.player); }
   const mv = walkDir().multiplyScalar((running() ? RUN : WALK) * dt);
   if (tryBoard(mv)) return;
-  if (mode === 'move' && keys.has('Space') && player.grounded) { player.vy = JUMP; player.grounded = false; }
+  if (mode === 'move' && !paused && keys.has('Space') && player.grounded) { player.vy = JUMP; player.grounded = false; }
   player.vy -= 20 * dt;
   mv.y = player.vy * dt;
   // 물리는 1/60초마다만 나아간다. 화면이 더 자주 그려지면 아직 반영되지 않은 움직임을 이어서 더한다(안 그러면 그만큼 느려진다)
+  // 다른 사람과 겹치면 서로 비켜선다
+  for (const r of players.values()) {
+    const dx = p.x - r.cur.x, dz = p.z - r.cur.z, d = Math.hypot(dx, dz);
+    if (!r.on || r.dead || r.bus >= 0 || d > 0.6 || Math.abs(p.y - r.cur.y) > 1.6) continue;
+    const a = d > 0.02 ? Math.atan2(dz, dx) : net.n * 2.4, k = Math.min(0.6 - d, 3 * dt);
+    mv.x += Math.cos(a) * k; mv.z += Math.sin(a) * k;
+  }
   if (player.np) { const c = new V3(player.np.x - p.x, player.np.y - p.y, player.np.z - p.z); if (c.lengthSq() < 4) mv.add(c); }
   cc.computeColliderMovement(player.collider, mv, undefined, player.gap ? GR.playerGap : GR.player);
   const m = cc.computedMovement();
@@ -2043,13 +2507,66 @@ function updatePlayer(dt) {
   if (np.y < SEA_Y + 0.6 && !onIsland(np.x, np.z)) die('바다에 빠졌다');
   else if (onIsland(np.x, np.z) && np.y < groundH(np.x, np.z) - 4) die('균열 속으로 떨어졌다');
 }
+const ZERO = new V3();
+// 처음 자리 둘레에서 비어 있는 땅을 찾아 선다
+function standUp() {
+  let spot = null;
+  for (let k = 0; k < 60 && !spot; k++) {
+    const R = k ? 1 + k * 0.6 : net.on ? 1.1 : 0, a = k ? Math.random() * 6.283 : net.n * 0.785, x = plan.start.x + Math.cos(a) * R, z = plan.start.z + Math.sin(a) * R;
+    if (!onIsland(x, z) || overGap(x, z, 1)) continue;
+    const y = surfaceY(x, z), hit = world.castRay(new RAPIER.Ray({ x, y: 150, z }, { x: 0, y: -1, z: 0 }), 200, true, undefined, RAY_GROUPS, undefined, player.body), top = hit ? 150 - (hit.timeOfImpact ?? hit.toi) : -99;
+    if (top < y + 0.3 || k > 50) spot = { x, y: Math.max(y, top) + 0.95, z };
+  }
+  spot ||= { x: plan.start.x, y: 30, z: plan.start.z };
+  player.aboard = null;
+  player.collider.setEnabled(true); player.collider.setCollisionGroups(GR.player);
+  Object.assign(player, { dead: false, deadT: 0, vy: 0, np: null, gap: false, grounded: false, easing: false, easeOff: null });
+  player.body.setTranslation(spot, true); player.body.setNextKinematicTranslation(spot);
+  camera.position.set(spot.x, spot.y + EYE_OFF, spot.z);
+  baseYaw = plan.start.yaw; basePitch = 0.08; shake = 0; played = 0;
+  $('dead').classList.remove('on'); setMode('move');
+}
+// 섬을 처음 모습으로 되돌린다(혼자일 때). 다시 불러오지 않으므로 웹캠도 그대로다
+function rebuild() {
+  setHighlight('R', null); setHighlight('L', null);
+  for (let k = 0; k < 6 && fx.length; k++) for (let i = fx.length - 1; i >= 0; i--) if (!fx[i](1e3)) fx.splice(i, 1);
+  fx.length = 0; pending.clear(); gone.clear();
+  for (const C of cracks) { for (const m of C.meshes) { scene.remove(m); m.geometry.dispose(); } world.removeRigidBody(C.lip); }
+  cracks.length = 0;
+  for (const P of pieces.slice()) if (P.id >= vehicleId || P.dynamic || P.busy) removePiece(P);
+  for (const L of lamps) if (L.P) {
+    L.P = null; L.collider = lampCollider(L); lampByCollider.set(L.collider.handle, L);
+    [lampInst.poles, lampInst.arms, lampInst.heads].forEach((m, k) => { m.setMatrixAt(L.i, L.m[k]); m.instanceMatrix.needsUpdate = true; });
+  }
+  for (const o of initial) {
+    if (o.id >= vehicleId || byId.has(o.id)) continue;
+    const P = createPiece({ ...o, quiet: true });
+    for (const c of o.kids) P.mesh.add(c);
+    const st = busPlan.stops.find(q => q.P?.id === o.id); if (st) st.P = P;
+  }
+  broken.clear(); $('broken').textContent = 0;
+  time.punchT = -1; time.punchCd = 0;
+  standUp();
+  // 차와 버스는 처음 자리에서 다시 출발한다
+  buses.length = cars.length = 0; carRand = mulberry32(seed + 21);
+  initial.splice(initial.findIndex(o => o.id >= vehicleId)); matList.length = vehicleMat;
+  live = false; nextId = vehicleId;
+  spawnBuses(); spawnCars(36);
+  live = true; nextId = DYN_ID;
+}
+function restart() {
+  if (net.on) standUp(); else { rebuild(); toast('다시 시작'); }
+  if (paused) setPaused(false);
+  lockMouse();
+}
+function toMenu() { net.leave(); location.search = '?seed=' + seed; }
 function checkCrushed() {
   if (player.dead) return;
   world.contactPairsWith(player.collider, other => {
     if (player.dead) return;
     const P = byCollider.get(other.handle);
     if (!P || !P.dynamic) return;
-    const v = P.body.linvel(), sp = Math.hypot(v.x, v.y, v.z);
+    const v = mirror() ? P.mir?.v || ZERO : P.body.linvel(), sp = Math.hypot(v.x, v.y, v.z);
     if (sp < 1.5 || P.vol < 4) return;
     let touching = false;
     world.contactPair(player.collider, other, man => { if (man.numContacts() > 0) touching = true; });
@@ -2071,7 +2588,7 @@ addEventListener('keydown', e => {
     return;
   }
   if (e.code === 'Backquote') { document.body.classList.toggle('nohud'); return; }
-  if (onTitle() || paused) return;
+  if (onTitle() || paused || opening.active) return;
   if (e.code === 'Digit1') {   // 시험: 화면 가운데를 가로지르는 구불구불한 선
     const path = [];
     for (let i = 0; i <= 24; i++) { const t = i / 24 - 0.5; path.push(e.shiftKey ? { x: 0.04 * Math.sin(t * 9), y: t * 0.7 } : { x: t * 0.9, y: 0.05 + 0.06 * Math.sin(t * 8) }); }
@@ -2086,8 +2603,8 @@ addEventListener('keydown', e => {
   if (e.code === 'KeyH') { head.enabled = !head.enabled; toast('머리 시점 ' + (head.enabled ? '켬' : '끔')); }
   if (e.code === 'KeyC') { head.neutral = null; head.calib = []; toast('정면을 보세요 — 기준 잡는 중'); }
   if (e.code === 'KeyI') { head.invert = !head.invert; toast('머리 좌우 ' + (head.invert ? '반전' : '원래대로')); }
-  if (player.dead && e.code === 'KeyR') location.search = '?seed=' + seed;
-  if (player.dead && e.code === 'KeyN') location.search = '?seed=' + Math.floor(Math.random() * 999999);
+  if (player.dead && e.code === 'KeyR') restart();
+  else if (player.dead && e.code === 'KeyM') toMenu();
 });
 addEventListener('keyup', e => keys.delete(e.code));
 addEventListener('blur', () => keys.clear());
@@ -2227,7 +2744,7 @@ function processHands(res, now) {
     let h = hands.get(side);
     if (!h) { h = newHand(now, side); hands.set(side, h); }
     const sl = smoothLm(h, lm, now), pm = palmOf(sl);   // 위치·크기·그리기는 떨림을 걸러낸 손으로, 손 모양 판정은 원래 손으로
-    h.seen = now; h.rx = pm.x; h.ry = pm.y; h.size = pm.size; h.lm = sl;
+    h.seen = now; h.rx = pm.x; h.ry = pm.y; h.size = pm.size; h.lm = sl; h.wl = wl[i] || null;
     const raw = classify(wl[i] || lm, lm);
     if (raw >= 0) { if (raw === h.candidate) h.candN++; else { h.candidate = raw; h.candN = 1; } }
     h.trail.push({ t: now, x: pm.x, y: pm.y });
@@ -2331,7 +2848,7 @@ function grabTarget(ndc, promote = true) {
   let best = null, bd = 0.03;
   const q = new V3();
   for (const P of pieces) {
-    if (player.aboard?.P === P) continue;
+    if (viewBus()?.P === P) continue;
     q.copy(P.mesh.position).project(camera);
     if (q.z > 1) continue;
     const d = Math.hypot(q.x - ndc.x, q.y - ndc.y);
@@ -2387,7 +2904,7 @@ function updateGrab(h, ts) {
 // ---------- 시간 ----------
 // 나와 내 손은 시간 밖에 있다. 시간 배율은 물리, 파편, 불꽃, 먼지, 차에만 걸린다.
 const time = { scale: 1, test: null, punchT: 0, punchCd: 0 };
-function punch(sec) { if (time.punchCd > 0 || player.dead) return; time.punchT = sec; time.punchCd = 7; }
+function punch(sec) { if (net.on || time.punchCd > 0 || player.dead) return; time.punchT = sec; time.punchCd = 7; }
 function updateTime(dt, now) {
   const L = hands.get('L');
   const leftUp = LEFT_MAGIC && mode === 'magic' && !player.dead && L && L.settled && now - L.seen < 300;
@@ -2397,7 +2914,7 @@ function updateTime(dt, now) {
   if (time.punchT > -0.5) time.punchT -= dt;
   if (time.punchT > 0) target = Math.min(target, 0.3);
   sfx.setSlow(time.punchT > 0);
-  if (paused || onTitle()) target = paused ? 0 : 1;
+  if (paused || onTitle()) target = paused && !net.on ? 0 : 1;   // 함께할 때는 메뉴를 열어도 세상이 멈추지 않는다
   time.scale += (target - time.scale) * Math.min(1, dt * 9);
   if (Math.abs(time.scale - target) < 0.004) time.scale = target;
   const st = time.punchT > -0.5 ? '' : time.scale < 0.02 ? 'stop' : time.scale < 0.9 ? 'slow' : '';
@@ -2526,6 +3043,7 @@ function enterCity() {
 // 오프닝 컷신을 보고 나서 섬으로
 let openingAfter = null;
 function startOpening(after) {
+  if (net.on) { enterCity(); standUp(); after?.(); return; }    // 함께할 때는 컷신 없이 바로 들어간다
   $('start').classList.remove('on');
   document.body.classList.remove('title');
   document.activeElement?.blur?.();
@@ -2536,7 +3054,8 @@ function startOpening(after) {
 function setPaused(v) {
   if (v && (player.dead || onTitle())) return;
   paused = v;
-  sfx.setPaused(v);
+  sfx.setPaused(v && !net.on);
+  $('pauseText').textContent = net.on ? '함께하는 세상은 멈추지 않는다.' : '세상은 숨을 죽이고 기다린다.';
   $('pause').classList.toggle('on', v);
   if (v) { setMode('move'); document.exitPointerLock?.(); }
 }
@@ -2594,13 +3113,70 @@ function pumpVision(now) {
 }
 $('go').addEventListener('click', () => startVision());
 const newSeed = () => { location.search = '?seed=' + Math.floor(Math.random() * 999999); };
-const sameSeed = () => { location.search = '?seed=' + seed; };
 for (const id of ['howtoBtn', 'howtoBtn2']) $(id).addEventListener('click', () => $('howto').classList.add('on'));
 $('howtoClose').addEventListener('click', () => $('howto').classList.remove('on'));
-for (const id of ['newCity', 'newCity2', 'newCity3']) $(id).addEventListener('click', newSeed);
-for (const id of ['retry', 'retry2']) $(id).addEventListener('click', sameSeed);
+for (const id of ['newCity', 'newCity2']) $(id).addEventListener('click', newSeed);
+for (const id of ['retry', 'retry2']) $(id).addEventListener('click', restart);
+for (const id of ['menuBtn', 'menuBtn2']) $(id).addEventListener('click', toMenu);
 $('resume').addEventListener('click', () => { setPaused(false); lockMouse(); });
 $('nocam').addEventListener('click', () => { $('handInfo').textContent = '웹캠 꺼짐'; startOpening(() => toast('웹캠 없이 시험: 1~6 키')); });
+
+// ---------- 함께하기: 참여코드 넣기 ----------
+// 글자 칸을 쓰지 않고 누른 키를 직접 읽는다. 한글 입력 상태여도 영어 대문자로 들어간다
+let codeText = '', joining = false;
+function drawCode(msg = '', bad = false) {
+  $('code').innerHTML = [0, 1, 2, 3].map(i => `<span class="${i === codeText.length ? 'cur' : ''}">${codeText[i] || ''}</span>`).join('');
+  $('codeGo').disabled = joining || codeText.length < 4;
+  $('codeMsg').textContent = msg; $('codeMsg').className = bad ? 'bad' : '';
+}
+function openRoom() { codeText = ''; $('room').classList.add('on'); document.activeElement?.blur?.(); drawCode(); }
+function closeRoom() { if (!joining) $('room').classList.remove('on'); }
+addEventListener('keydown', e => {
+  if (!$('room').classList.contains('on')) return;
+  if (e.code === 'Escape') { closeRoom(); return; }
+  if (joining || e.ctrlKey || e.metaKey || e.altKey) return;
+  const k = /^(?:Key|Digit|Numpad)([A-Z0-9])$/.exec(e.code);
+  if (k) { if (codeText.length < 4) codeText += k[1]; } else if (e.code === 'Backspace') codeText = codeText.slice(0, -1); else if ((e.code === 'Enter' || e.code === 'NumpadEnter') && codeText.length === 4) joinRoom(codeText); else return;
+  e.preventDefault();
+  if (!joining) drawCode();
+});
+addEventListener('paste', e => {
+  if (!$('room').classList.contains('on') || joining) return;
+  codeText = (e.clipboardData.getData('text') || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 4); drawCode();
+});
+const JOIN_FAIL = { timeout: '연결하지 못했어요. 네트워크가 직접 연결을 막고 있을 수 있어요.' };
+async function joinRoom(code) {
+  if (joining) return;
+  joining = true; codeText = code; $('room').classList.add('on'); drawCode('들어가는 중…');
+  try {
+    const m = await net.join(code);
+    joining = false; closeRoom();
+    history.replaceState(null, '', `?seed=${seed}&room=${code}`);
+    $('status').textContent = m.host ? '방을 열었어요. 같은 코드를 넣은 사람이 이 섬으로 들어와요.' : '방에 들어왔어요. 깨어나면 같은 섬이에요.';
+    showRoom();
+  } catch (e) {
+    if (e.type === 'reseed') { drawCode('그 방의 섬으로 가는 중…'); return; }       // 곧 페이지가 새로 열린다
+    joining = false;
+    console.warn('방 접속 실패:', e.type, e.message);
+    drawCode(e.type === 'full' ? e.message : JOIN_FAIL[e.type] || '접속 서버에 닿지 못했어요. 잠시 뒤 다시 해 보세요.', true);
+  }
+}
+let ticker = null, drawnAt = performance.now();      // drawnAt: 마지막으로 화면을 그린 때
+function showRoom() {
+  const on = net.on;
+  document.body.classList.toggle('multi', on);
+  $('roomChip').textContent = $('titleRoom').textContent = on ? roomLabel() : '';
+  // 창을 가려도 세계가 계속 흐르게, 화면과 상관없는 박자를 따로 둔다(방장이 다른 창을 보는 동안 모두가 멈추지 않도록)
+  if (on && !ticker) {
+    ticker = new Worker(URL.createObjectURL(new Blob(['setInterval(() => postMessage(0), 25)'])));
+    ticker.onmessage = () => { const t = performance.now(); if (net.on && t - drawnAt > 200) step(t, false); };
+  }
+}
+$('multi').addEventListener('click', openRoom);
+$('codeGo').addEventListener('click', () => joinRoom(codeText));
+$('codeRand').addEventListener('click', e => { if (joining) return; e.currentTarget.blur(); codeText = randomCode(); drawCode('이 코드를 친구에게 알려 주세요'); });
+$('codeClose').addEventListener('click', closeRoom);
+$('leaveRoom').addEventListener('click', toMenu);
 
 // 웹캠 화면(V로 켜고 끔): 무엇을 인식했는지 확인용
 const camCtx = $('camOverlay').getContext('2d');
@@ -2750,14 +3326,14 @@ function physics(dt) {
   acc = Math.min(acc + dt, STEP * 4);
   while (acc >= STEP) {
     const sdt = STEP * ts;
-    updateCars(sdt);
-    updateBuses(sdt);
+    if (mirror()) followBuses(sdt); else { updateCars(sdt); updateBuses(sdt); }
     for (const h of hands.values()) if (h.grab) updateGrab(h, ts);
     world.timestep = Math.max(sdt, STEP * 1e-4);
     world.step(events);
     acc -= STEP;
-    const wake = [];
+    const wake = [], mine = !mirror();
     events.drainContactForceEvents(ev => {
+      if (!mine) return;
       const f = ev.totalForceMagnitude() * ts;   // 느린 시간에서는 같은 충격도 힘으로는 크게 잡히므로 되돌려 잰다
       for (const hd of [ev.collider1(), ev.collider2()]) {
         const P = byCollider.get(hd);
@@ -2766,9 +3342,10 @@ function physics(dt) {
         if (L && f >= 9.81 * 250) wake.push(promoteLamp(L));
       }
     });
-    for (const P of wake) if (pieces.includes(P) && !P.dynamic) { makeDynamic(P); spawnDust(P.mesh.position.x, groundH(P.mesh.position.x, P.mesh.position.z) + 1, P.mesh.position.z, P.kind === 'bld' ? 10 : 3, Math.max(1, P.r)); }
+    for (const P of wake) if (pieces.includes(P) && !P.dynamic) { makeDynamic(P); share('dust', P.mesh.position.x, groundH(P.mesh.position.x, P.mesh.position.z) + 1, P.mesh.position.z, P.kind === 'bld' ? 10 : 3, Math.max(1, P.r)); }
   }
   checkCrushed();
+  if (mirror()) { followPieces(dt); return; }
   const anyCrack = cracks.length > 0;
   for (let i = pieces.length - 1; i >= 0; i--) {
     const P = pieces[i];
@@ -2784,10 +3361,7 @@ function physics(dt) {
     if (!P.wet && t.y < SEA_Y + 0.5 && !onIsland(t.x, t.z)) {
       P.wet = true;
       b.setLinearDamping(1.6); b.setAngularDamping(1.2);
-      sfx.splash(P.mesh.position, Math.cbrt(P.vol) / 4);
-      const n = Math.min(60, 6 + Math.cbrt(P.vol) * 4);
-      for (let k = 0; k < n; k++) splashP.spawn(t.x + (Math.random() - 0.5) * P.r, SEA_Y + 0.2, t.z + (Math.random() - 0.5) * P.r,
-        (Math.random() - 0.5) * 6, 4 + Math.random() * 9, (Math.random() - 0.5) * 6, 1 + Math.random() * 1.2);
+      share('splash', t.x, t.z, P.r, P.vol);
     }
     if (anyCrack) {
       const g = overGap(t.x, t.z, P.r * 0.6);
@@ -2799,15 +3373,15 @@ function physics(dt) {
     P.prevVel.set(v.x, v.y, v.z);
     if (dv > 4 && P.vol > 1.5 && ts > 0.05) {
       const cr = Math.cbrt(P.vol);
-      sfx.impact(P.mesh.position, dv * cr / 70);
-      if (P.kind === 'bld') spawnDebris(t.x, Math.max(groundH(t.x, t.z) + 0.3, t.y - cr * 0.5), t.z, Math.min(60, 3 + cr * 3), cr * 0.8, Math.min(12, dv));
+      share('impact', t.x, t.y, t.z, dv * cr / 70);
+      if (P.kind === 'bld') share('debris', t.x, Math.max(groundH(t.x, t.z) + 0.3, t.y - cr * 0.5), t.z, Math.min(60, 3 + cr * 3), cr * 0.8, Math.min(12, dv));
     }
     if (dv > 5 && P.vol > 30 && ts > 0.05) {
-      spawnDust(t.x, Math.max(groundH(t.x, t.z) + 0.5, t.y - 3), t.z, Math.min(40, 4 + Math.cbrt(P.vol) * 1.5), Math.cbrt(P.vol));
-      addShake(Math.min(1.2, dv * Math.cbrt(P.vol) / 300), P.mesh.position);
+      share('dust', t.x, Math.max(groundH(t.x, t.z) + 0.5, t.y - 3), t.z, Math.min(40, 4 + Math.cbrt(P.vol) * 1.5), Math.cbrt(P.vol));
+      shakeAll(Math.min(1.2, dv * Math.cbrt(P.vol) / 300), P.mesh.position);
       // 아주 큰 덩어리가 세게 부딪히면: 땅을 타는 먼지 고리, 그리고 가까우면 아주 잠깐 느려지는 순간
       if (P.vol > 600 && dv > 7) {
-        dustRing(t.x, t.z, P.r, Math.min(260, 60 + Math.cbrt(P.vol) * 10));
+        share('dring', t.x, t.z, P.r, Math.min(260, 60 + Math.cbrt(P.vol) * 10));
         if (camera.position.distanceTo(P.mesh.position) < 160) punch(0.55);
       }
     }
@@ -2823,7 +3397,7 @@ addEventListener('resize', () => {
   opening.resize();
 });
 let last = performance.now(), played = 0;
-sfx.setCamera(camera);
+sfx.setCamera(eye);
 const stepPos = new V3(); let stepAcc = 0;
 function audioFrame(now, dt) {
   sfx.tick(now);
@@ -2844,7 +3418,8 @@ function audioFrame(now, dt) {
   }
 }
 const shakeOff = new V3();
-function frame(now) {
+function frame(now) { drawnAt = performance.now(); step(now, true); requestAnimationFrame(frame); }
+function step(now, draw) {
   const dt = Math.min(0.05, (now - last) / 1000);
   last = now;
   pumpVision(now);
@@ -2852,7 +3427,7 @@ function frame(now) {
   if (opening.active) {
     if (!paused) opening.update(dt, now);
     audioFrame(now, dt);
-    if (opening.active) { renderer.render(opening.scene, opening.camera); requestAnimationFrame(frame); return; }
+    if (opening.active) { if (draw) renderer.render(opening.scene, opening.camera); return; }
   }
   const gdt = dt * time.scale;
   if (onTitle()) {
@@ -2861,15 +3436,18 @@ function frame(now) {
     camera.position.set(Math.cos(a) * 360, 140, Math.sin(a) * 360);
     camera.lookAt(0, 10, 0);
   } else {
-    if (!paused) updatePlayer(dt);
+    if (!paused || net.on) updatePlayer(dt);
     updateHead(dt, now);
     camera.rotation.set(clamp(basePitch + head.pitchOff, -1.5, 1.5), baseYaw + head.yawOff, player.dead ? Math.min(0.5, player.deadT) : 0);
     if (!paused && !player.dead) played += dt;
   }
+  eye.position.copy(camera.position); eye.matrixWorld.copy(camera.matrixWorld);
   audioFrame(now, dt);
   for (let i = fx.length - 1; i >= 0; i--) if (!fx[i](gdt)) fx.splice(i, 1);
   physics(dt);
   if (!onTitle()) { rideBus(dt); easeCamera(dt); }
+  updatePlayers(dt);
+  netTick(now);
   busHud(now);
   updateTarget(performance.now());
   updateDust(gdt);
@@ -2878,18 +3456,18 @@ function frame(now) {
   shakeOff.set(Math.random() - 0.5, Math.random() - 0.5, Math.random() - 0.5).multiplyScalar(shake * 1.2);
   camera.position.add(shakeOff);
   document.body.classList.toggle('underwater', camera.position.y < SEA_Y && !onIsland(camera.position.x, camera.position.z));
-  renderer.render(scene, camera);
+  if (draw) renderer.render(scene, camera);
   camera.position.sub(shakeOff);
-  draw2d(now);
+  if (draw) draw2d(now);
   $('clock').textContent = clockText();
-  requestAnimationFrame(frame);
 }
 const opening = makeOpening({ renderer, sfx,
   isFist: () => [...hands.values()].some(h => h.pose === FIST && performance.now() - h.seen < 300),
   hasCam: () => vision.ready,
   onDone: () => { enterCity(); const f = openingAfter; openingAfter = null; f?.(); } });
 requestAnimationFrame(frame);
+if (CODE_RE.test(qs.get('room') || '')) joinRoom(qs.get('room'));
 
 // 시험용: 브라우저 콘솔에서 상태 보기
-window.__game = { buses, busPlan, ringBell, atStop, busLocal, keys, plan, surfaceY, opening, startOpening, sfx, kit, pieces, cracks, broken, cast, carve, player, processHands, setMode, hands, world, splitPiece, crack, makeDynamic, V3, renderer, scene, camera,
+window.__game = { handShape, SHAPE, net, players, byId, matList, initial, snapshot, restart, joinRoom, die, buses, busPlan, ringBell, atStop, busLocal, keys, plan, surfaceY, opening, startOpening, sfx, kit, pieces, cracks, broken, cast, carve, player, processHands, setMode, hands, world, splitPiece, crack, makeDynamic, V3, renderer, scene, camera,
   crumple, explode, disintegrate, classify, FIST, OPEN, INDEX, THUMB, MIDDLE, crumplePiece, fragment, cars, lamps, time, promoteLamp, onIsland, components, setPaused, updateMode, look: (y, p) => { baseYaw = y; basePitch = p; }, get mode() { return mode; } };

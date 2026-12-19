@@ -1,5 +1,6 @@
-// 오프닝 컷신: 저녁 식탁 → 강도 → 주먹을 쥐자 강도가 구겨져 터진다 → 암전 → 아침, 침대에서 눈을 뜬다.
+// 오프닝 컷신: 딸의 생일 저녁 식탁 → 문을 부수고 들어온 강도 → 주먹을 쥐자 강도가 구겨져 터진다 → 암전 → 아침, 침대에서 눈을 뜬다.
 import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 
 const V3 = THREE.Vector3;
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
@@ -29,6 +30,9 @@ body.cine .hud,body.cine #cross,body.cine #fx{display:none!important}
 #cine .sub b{display:block;font:13px/1.6 "IBM Plex Sans KR",sans-serif;letter-spacing:.2em;color:#c9b9a4;opacity:.85}
 #cine .sub b.r{color:#e0806a}
 #cine .sub i{font-style:normal;color:#d9dde3;letter-spacing:.06em}
+#cine .sub.shout{font-size:40px;font-weight:700;color:#fff;text-shadow:0 0 26px rgba(255,30,10,.75),0 3px 8px #000;animation:cineShout .09s linear infinite}
+@keyframes cineShout{0%{margin:0 0 0 -3px}33%{margin:0 0 3px 3px}66%{margin:0 0 -2px -2px}}
+#cine .dread{position:absolute;inset:0;opacity:0;background:radial-gradient(ellipse at 55% 45%,rgba(20,0,0,0) 32%,rgba(40,0,0,.55) 72%,rgba(5,0,0,.95) 100%)}
 #cine .hint{position:absolute;left:50%;bottom:24vh;transform:translateX(-50%);font:16px/1 "IBM Plex Sans KR",sans-serif;color:#fff;opacity:0;transition:opacity .6s;letter-spacing:.06em;
   padding:10px 18px;background:rgba(0,0,0,.35);border-radius:999px;display:flex;gap:10px;align-items:center}
 #cine .hint .ic{font-size:22px;animation:cinePulse 1.6s ease-in-out infinite}
@@ -37,16 +41,17 @@ body.cine .hud,body.cine #cross,body.cine #fx{display:none!important}
 #cine .skip i{display:block;height:2px;margin-top:6px;background:#fff;transform-origin:left;transform:scaleX(0)}`;
   document.head.append(css);
   const ui = document.createElement('div'); ui.id = 'cine';
-  ui.innerHTML = `<div class="lid t"></div><div class="lid b"></div><div class="veil"></div><div class="white"></div>
+  ui.innerHTML = `<div class="dread"></div><div class="lid t"></div><div class="lid b"></div><div class="veil"></div><div class="white"></div>
     <div class="sub"></div><div class="hint"><span class="ic">✊</span><span class="tx"></span></div><div class="skip">Enter 길게 눌러 건너뛰기<i></i></div>`;
   document.body.append(ui);
   const q = s => ui.querySelector(s);
-  const lidT = q('.lid.t'), lidB = q('.lid.b'), veil = q('.veil'), white = q('.white'), subEl = q('.sub'), hintEl = q('.hint'), skipBar = q('.skip i');
+  const lidT = q('.lid.t'), lidB = q('.lid.b'), veil = q('.veil'), white = q('.white'), subEl = q('.sub'), hintEl = q('.hint'), skipBar = q('.skip i'), dreadEl = q('.dread');
   function lids(o) { lidT.style.transform = `translateY(${-o * 105}%)`; lidB.style.transform = `translateY(${o * 105}%)`; }
   let subTimer;
   function say(who, line, sec = 2.6, cls = '') {
     clearTimeout(subTimer);
     subEl.innerHTML = '';
+    subEl.classList.toggle('shout', cls.includes('shout')); cls = cls.replace('shout', '').trim();
     if (who) { const b = document.createElement('b'); b.textContent = who; if (cls) b.className = cls; subEl.append(b); }
     const s = document.createElement(who ? 'span' : 'i'); s.textContent = line; subEl.append(s);
     subEl.style.opacity = 1;
@@ -82,6 +87,9 @@ body.cine .hud,body.cine #cross,body.cine #fx{display:none!important}
   box(0.93, 2.08, 0.05, mat(0x5b4030, { roughness: 0.55 }), 0.465, 1.04, 0, doorPivot);
   cyl(0.025, 0.025, 0.05, mat(0xc8b27a, { metalness: 0.8, roughness: 0.3 }), 0.84, 1.0, 0.04, doorPivot).rotation.x = Math.PI / 2;
   box(0.08, 2.18, 0.08, frameM, 1.3, 1.09, -3.05, dining); box(0.08, 2.18, 0.08, frameM, 2.3, 1.09, -3.05, dining); box(1.08, 0.08, 0.08, frameM, 1.8, 2.16, -3.05, dining);
+  const hallLight = new THREE.SpotLight(0xa9c4ff, 0, 12, 0.62, 0.55, 1.1);
+  hallLight.position.set(1.95, 2.0, -3.05); hallLight.target.position.set(0.75, 0.7, 0.6); hallLight.castShadow = true; hallLight.shadow.mapSize.set(1024, 1024); hallLight.shadow.bias = -0.002;
+  dining.add(hallLight, hallLight.target);
   // 식탁과 의자
   const wood = mat(0x6b4a30, { roughness: 0.5 });
   box(1.15, 0.05, 1.95, wood, 0, 0.74, 0, dining);
@@ -92,14 +100,70 @@ body.cine .hud,body.cine #cross,body.cine #fx{display:none!important}
     for (const [a, b] of [[-0.19, -0.18], [0.19, -0.18], [-0.19, 0.18], [0.19, 0.18]]) box(0.04, 0.45, 0.04, wood, a, 0.225, b, c);
     return c;
   }
-  // 그릇들: 밥, 국, 가운데 찌개
-  const white0 = mat(0xeeeae2, { roughness: 0.35 }), rice = mat(0xf6f3ea), soup = mat(0x9b4a22, { roughness: 0.25 }), pot = mat(0x2a2522, { roughness: 0.4, metalness: 0.3 });
-  function setting(x, z) { cyl(0.06, 0.04, 0.06, white0, x - 0.08, 0.795, z, dining); cyl(0.055, 0.055, 0.005, rice, x - 0.08, 0.826, z, dining);
-    cyl(0.065, 0.045, 0.055, white0, x + 0.08, 0.79, z, dining); cyl(0.06, 0.06, 0.005, soup, x + 0.08, 0.815, z, dining);
-    box(0.006, 0.006, 0.22, mat(0xb8b8b8, { metalness: 0.8, roughness: 0.3 }), x + 0.19, 0.77, z, dining); }
-  setting(0, 0.72); setting(-0.33, 0.25); setting(0.33, -0.25); setting(0, -0.72);
-  cyl(0.15, 0.13, 0.1, pot, 0, 0.82, 0, dining); cyl(0.14, 0.14, 0.005, soup, 0, 0.865, 0, dining);
-  for (const [x, z] of [[-0.18, -0.25], [0.2, 0.3], [-0.15, 0.32]]) cyl(0.08, 0.07, 0.025, white0, x, 0.778, z, dining);
+  // 상차림: 딸의 생일. 가운데 칠면조, 딸 앞에 초 여섯 개 켠 케이크, 스튜 냄비와 샐러드 (Food Kit 모델)
+  const TOP = 0.766, dishes = new THREE.Group(); dining.add(dishes);
+  const china = mat(0xf1ede4, { roughness: 0.3 }), steel = mat(0xc9ced2, { metalness: 0.85, roughness: 0.28 }), napkin = mat(0x9c3b3b, { roughness: 0.95 });
+  const item = (x, z, ry = 0) => { const g = new THREE.Group(); g.position.set(x, TOP, z); g.rotation.y = ry; g.userData = { y: TOP, v: 0, t: 9 }; dishes.add(g); return g; };
+  const loader = new GLTFLoader(), cache = new Map();
+  const food = (name, parent, scale, x = 0, y = 0, z = 0, ry = 0, rx = 0) => {
+    if (!cache.has(name)) cache.set(name, loader.loadAsync('assets/food/' + name + '.glb'));
+    return cache.get(name).then(gltf => {
+      const m = gltf.scene.clone(true), holder = new THREE.Group();
+      m.traverse(o => { if (o.isMesh) { o.castShadow = o.receiveShadow = true; if (name.startsWith('utensil')) o.material = steel; } });
+      holder.add(m); holder.scale.setScalar(scale); holder.position.set(x, y, z); holder.rotation.set(rx, ry, 0); parent.add(holder);
+      return holder;
+    }).catch(e => console.warn('음식 모델을 못 불러옴:', name, e));
+  };
+  function plate(g, R, y = 0) { cyl(R, R * 0.62, 0.016, china, 0, y + 0.008, 0, g, 32); const rim = new THREE.Mesh(new THREE.TorusGeometry(R * 0.97, 0.005, 6, 40), china); rim.rotation.x = Math.PI / 2; rim.position.y = y + 0.017; rim.castShadow = true; g.add(rim); }
+  // 사람 앞의 한 벌: 접시, 포크, 나이프, 냅킨 (ry: 앉은 사람이 보는 방향)
+  function setting(x, z, ry, ...eats) {
+    const g = item(x, z, ry); plate(g, 0.115);
+    for (const [n, sc, fx, fz, r = 0] of eats) food(n, g, sc, fx, 0.017, fz, r);
+    box(0.06, 0.003, 0.16, napkin, 0.165, 0.002, 0, g);
+    food('utensil-fork', g, 0.34, 0.165, 0.004, 0, Math.PI / 2); food('utensil-knife', g, 0.32, -0.155, 0.002, 0, Math.PI / 2);
+    return g;
+  }
+  setting(0, 0.79, Math.PI, ['meat-ribs', 0.28, -0.02, 0.02, 0.3], ['tomato-slice', 0.26, 0.06, -0.045], ['tomato-slice', 0.26, 0.04, -0.065]);
+  setting(-0.43, 0.25, Math.PI / 2, ['skewer-vegetables', 0.3, 0, 0.025, 0.2], ['skewer-vegetables', 0.3, 0, -0.03, -0.1]);
+  setting(0.43, -0.25, -Math.PI / 2, ['meat-patty', 0.28, 0.035, 0.01], ['corn', 0.3, -0.045, 0.01]);
+  setting(0, -0.84, 0, ['donut-sprinkles', 0.3, 0.035, 0], ['strawberry', 0.24, -0.05, 0.02], ['strawberry', 0.22, -0.04, -0.045]);
+  { const g = item(0, 0.06, 0.25); plate(g, 0.25); food('turkey', g, 0.45, 0, 0.016, 0, 0.2);
+    for (const [x, z, n] of [[0.2, 0.12, 'tomato-slice'], [-0.2, 0.1, 'tomato-slice'], [0.16, -0.17, 'tomato-slice'], [-0.12, -0.19, 'tomato-slice']]) food(n, g, 0.3, x, 0.018, z); }
+  const cake = item(0, -0.46), flames = new THREE.Group(); cyl(0.15, 0.15, 0.012, china, 0, 0.075, 0, cake, 32); cyl(0.02, 0.06, 0.07, china, 0, 0.035, 0, cake);
+  const cakeLight = new THREE.PointLight(0xff9a3c, 0, 2.2, 1.8);
+  food('cake-birthday', cake, 0.42, 0, 0.08, 0).then(h => {
+    if (!h) return;
+    // 초 끝(가장 높은 점들)을 찾아 불꽃을 올린다
+    h.updateMatrixWorld(true); cake.updateMatrixWorld(true);
+    const inv = cake.matrixWorld.clone().invert(), tips = [], v = new V3(); let top = -1;
+    const each = fn => h.traverse(o => { if (o.isMesh) { const p = o.geometry.attributes.position; for (let i = 0; i < p.count; i++) fn(v.fromBufferAttribute(p, i).applyMatrix4(o.matrixWorld).applyMatrix4(inv)); } });
+    each(p => { top = Math.max(top, p.y); });
+    each(p => { if (p.y > top - 0.004 && !tips.some(q => Math.hypot(q.x - p.x, q.z - p.z) < 0.02)) tips.push(p.clone()); });
+    const fg = new THREE.SphereGeometry(0.006, 8, 8), fm = new THREE.MeshBasicMaterial({ color: 0xffc866 });
+    for (const p of tips) { const f = new THREE.Mesh(fg, fm); f.position.set(p.x, p.y + 0.011, p.z); f.scale.y = 2; flames.add(f); }
+  });
+  cake.add(flames); cakeLight.position.y = 0.3; cake.add(cakeLight);
+  food('pot-stew', item(-0.34, -0.22), 0.37, 0, 0, 0, 0.9);
+  food('salad', item(0.36, 0.2), 0.38, 0, 0, 0, 0.4);
+  { const g = item(0.32, -0.6, 0.5); plate(g, 0.12); food('pie', g, 0.22, 0, 0.016, 0); }
+  { const g = item(-0.33, -0.6); plate(g, 0.1); food('grapes', g, 0.26, -0.03, 0.016, 0, 0, 0.9); food('strawberry', g, 0.26, 0.045, 0.016, 0.02); food('strawberry', g, 0.24, 0.04, 0.016, -0.04); food('cupcake', g, 0.17, -0.02, 0.016, 0.06); }
+  { const g = item(-0.28, 0.55, 0.5); box(0.34, 0.014, 0.15, mat(0x8a5d38, { roughness: 0.7 }), 0, 0.007, 0, g); food('loaf-baguette', g, 0.36, 0, 0.014, 0); }
+  food('fries', item(0.45, -0.02), 0.28, 0, 0, 0, 0.6);
+  food('wine-red', item(-0.46, 0.0), 0.42);
+  const myGlass = item(0.23, 0.6); food('glass-wine', myGlass, 0.34); food('glass-wine', item(-0.5, 0.45), 0.34);
+  food('soda-glass', item(0.5, -0.45), 0.3); food('soda-glass', item(0.2, -0.76), 0.3);
+  food('pepper-mill', item(0.17, 0.42), 0.26); food('shaker-salt', item(0.24, 0.44), 0.3);
+  // 식탁이 흔들리면 그릇들이 저마다 튀어 오른다
+  function jolt(k) { for (const g of dishes.children) { g.userData.v = k * (0.5 + Math.random()); g.userData.t = 0; } }
+  function moveDishes(dt) {
+    for (const g of dishes.children) {
+      const u = g.userData; if (u.t > 2) continue;
+      u.t += dt; const h = u.v * u.t - 4.9 * u.t * u.t;
+      g.position.y = u.y + Math.max(0, h);
+      if (h < 0 && u.v > 0.12) { u.v *= 0.35; u.t = 0; } else if (h < 0) u.t = 9;
+    }
+    if (st.topple > 0) { st.topple = Math.max(0, st.topple - dt * 3.5); myGlass.rotation.z = -Math.PI / 2 * ease(1 - st.topple); }
+  }
   // 식탁 위 등
   const lamp = new THREE.Group(); lamp.position.set(0, 2.7, 0); dining.add(lamp);
   cyl(0.004, 0.004, 0.7, mat(0x111111), 0, -0.35, 0, lamp);
@@ -109,7 +173,7 @@ body.cine .hud,body.cine #cross,body.cine #fx{display:none!important}
   const lampLight = new THREE.PointLight(0xffc483, 9, 9, 1.6);
   lampLight.position.y = -0.86; lampLight.castShadow = true; lampLight.shadow.mapSize.set(1024, 1024); lampLight.shadow.bias = -0.002; lampLight.shadow.radius = 4; lamp.add(lampLight);
   const dinLights = new THREE.Group(); dining.add(dinLights);
-  dinLights.add(new THREE.HemisphereLight(0x2c3650, 0x120d0a, 0.35));
+  dinLights.add(new THREE.HemisphereLight(0x5a5560, 0x4a3022, 1.5));
   const moon = new THREE.DirectionalLight(0x6d83b5, 0.35); moon.position.set(-6, 3, -1); dinLights.add(moon);
 
   // ---------- 사람 ----------
@@ -126,9 +190,9 @@ body.cine .hud,body.cine #cross,body.cine #fx{display:none!important}
     const head = new THREE.Group(); head.position.y = 0.73 * s; upper.add(head);
     const hr = (o.kid ? 0.115 : 0.105) * s;
     const skull = add(new THREE.Mesh(new THREE.SphereGeometry(hr, 22, 16), o.mask ? mat(0x101012, { roughness: 0.95 }) : skin), head); skull.scale.set(0.9, 1.08, 1);
-    const eyeM = mat(0x161210, { roughness: 0.3 });
+    const eyeM = o.mask ? new THREE.MeshBasicMaterial({ color: 0xe9eef2 }) : mat(0x161210, { roughness: 0.3 });
     if (o.mask) { const band = add(new THREE.Mesh(new THREE.BoxGeometry(hr * 1.25, hr * 0.32, 0.03), skin), head); band.position.set(0, hr * 0.15, hr * 0.86); }
-    for (const sx of [-1, 1]) { const e = add(new THREE.Mesh(new THREE.SphereGeometry(hr * 0.1, 8, 6), eyeM), head); e.position.set(sx * hr * 0.36, hr * 0.15, hr * 0.92); }
+    for (const sx of [-1, 1]) { const e = add(new THREE.Mesh(new THREE.SphereGeometry(hr * 0.1, 8, 6), eyeM), head); e.position.set(sx * hr * 0.36, hr * 0.15, hr * (o.mask ? 1.02 : 0.92)); }
     if (!o.mask) {
       const hair = add(new THREE.Mesh(new THREE.SphereGeometry(hr * 1.07, 22, 14, 0, Math.PI * 2, 0, Math.PI * 0.52), hairM), head); hair.position.set(0, hr * 0.06, -hr * 0.06); hair.rotation.x = -0.25;
       if (o.long) { const back = add(new THREE.Mesh(new THREE.BoxGeometry(hr * 1.8, hr * 2.6, hr * 0.5), hairM), head); back.position.set(0, -hr * 0.8, -hr * 0.65); }
@@ -170,11 +234,12 @@ body.cine .hud,body.cine #cross,body.cine #fx{display:none!important}
   const son = person({ shirt: 0x3d6a8c, s: 0.8, kid: true, seated: true, hair: 0x15100d });
   const daughter = person({ shirt: 0xd9b54a, s: 0.72, kid: true, seated: true, pony: true, hair: 0x1d1410 });
   seat(wife, -0.82, 0.25, Math.PI / 2); seat(son, 0.82, -0.25, -Math.PI / 2); seat(daughter, 0, -1.32, 0);
+  { const hat = new THREE.Mesh(new THREE.ConeGeometry(0.05, 0.13, 20), mat(0xe86a9a)); hat.position.set(0, 0.135, -0.01); hat.rotation.x = -0.12; daughter.head.add(hat); }
   daughter.g.position.y = 0.06; son.g.position.y = 0.04;
   const family = [wife, son, daughter];
   for (const p of family) for (const a of p.arms) a.rotation.x = -0.95;   // 식탁 위로 팔을 올린 자세
   // 강도
-  const robber = person({ shirt: 0x1b1c21, pants: 0x202126, mask: true, s: 1.04 });
+  const robber = person({ shirt: 0x1b1c21, pants: 0x202126, mask: true, s: 1.17 });
   robber.g.visible = false; dining.add(robber.g);
   const [rL, rR] = robber.arms;
   const ties = new THREE.Group(); rR.userData.hand.add(ties);
@@ -183,8 +248,9 @@ body.cine .hud,body.cine #cross,body.cine #fx{display:none!important}
   const knife = new THREE.Group(); rL.userData.hand.add(knife);
   { const h = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.1, 0.03), mat(0x1a1a1a)); knife.add(h); robber.meshes.push(h);
     const b = new THREE.Mesh(new THREE.BoxGeometry(0.035, 0.2, 0.004), mat(0xd8dde2, { metalness: 0.9, roughness: 0.2 })); b.position.y = -0.15; knife.add(b); robber.meshes.push(b); }
-  const PATH = [new V3(1.8, 0, -2.85), new V3(1.8, 0, -2.2), new V3(1.5, 0, -0.6), new V3(0.95, 0, 0.12)];
+  const PATH = [new V3(1.8, 0, -2.95), new V3(1.8, 0, -2.0), new V3(1.55, 0, -0.5), new V3(0.9, 0, 0.42)];
 
+  ties.scale.setScalar(1.35);
   // 종이 조각(강도가 터진 뒤)
   const N_PAPER = 260;
   const paperM = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9, side: THREE.DoubleSide });
@@ -239,21 +305,43 @@ body.cine .hud,body.cine #cross,body.cine #fx{display:none!important}
     dinLights.visible = true; bedLights.visible = false; lampLight.visible = true;
     phase('dinner');
     at(0.3, () => { veil.style.transition = 'opacity 2.2s'; veil.style.opacity = 0; });
+    cakeLight.intensity = 0.5; flames.visible = true; hallLight.intensity = 0; hall.material.color.setHex(0x020203);
     at(1.0, () => sfx.clink());
-    at(1.6, () => say('아내', '오늘은 웬일로 일찍 왔어?', 2.2));
-    at(2.6, () => sfx.clink());
-    at(4.0, () => say('딸', '아빠, 나 계란말이 하나만 더.', 2.0));
-    at(4.4, () => sfx.clink());
-    at(5.9, () => say('아들', '야, 그거 내 거거든?', 1.6));
-    at(6.3, () => sfx.clink());
-    at(7.6, () => { hush(); sfx.bang(); st.shake = 0.5; robber.g.visible = true; st.walk = 0; st.door = 1; for (const p of family) p.armT = 1; });
-    at(8.1, () => sfx.heartbeat(true));
-    at(8.4, () => say('아내', '…누구세요?', 1.4));
-    at(9.6, () => say('강도', '다들 그대로 있어. 소리 내면 죽는다.', 2.6, 'r'));
-    at(12.6, () => say('강도', '너.', 1.2, 'r'));
-    at(13.8, () => say('강도', '이 케이블타이로 네 아내랑 아들, 딸 묶어.', 2.8, 'r'));
-    at(16.4, () => { st.reach = 0; });
-    at(17.3, () => { say('강도', '받아.', 1.6, 'r'); showHint(); });
+    at(1.5, () => say('아내', '딱 맞춰 왔네. 방금 초에 불 붙였어.', 2.3));
+    at(3.0, () => sfx.clink());
+    at(4.1, () => say('딸', '아빠! 나 이제 여섯 살이야. 초도 여섯 개!', 2.4));
+    at(6.8, () => say('아들', '난 칠면조 다리 먼저 찜! 감자튀김도 내 거.', 2.3));
+    at(7.4, () => sfx.clink());
+    at(9.4, () => say('아내', '스튜 식겠다. 얼른 노래부터 부르고—', 2.0));
+    // 노크가 아니다. 누가 문을 두드려 부수려 한다
+    at(11.2, () => { hush(); sfx.knock(); st.alert = true; st.shake = 0.12; });
+    at(11.9, () => { sfx.drone(true); sfx.heartbeat(true, 950); st.dread = 0.35; });
+    at(12.8, () => say('딸', '…누구 왔어?', 1.2));
+    at(14.0, () => { sfx.rattle(); st.rattle = 0.9; });
+    at(15.0, () => say('아내', '여보, 문 잠갔지…?', 1.1));
+    at(16.2, () => { hush(); sfx.kick(false); st.shake = 0.9; st.bulge = 1; st.flicker = 0.5; jolt(0.25); st.dread = 0.6; });
+    at(16.9, breakIn);
+    at(17.25, () => say('강도', '움직이지 마!!', 1.2, 'r shout'));
+    at(19.2, () => say('강도', '소리 내면 다 죽어.', 1.6, 'r'));
+    at(21.0, () => { st.loom = 1; say('강도', '너.', 0.8, 'r'); sfx.heartbeat(false); sfx.heartbeat(true, 380); });
+    at(22.1, () => say('강도', '이걸로 네 마누라랑 애들 묶어.', 2.1, 'r'));
+    at(23.4, () => { st.reach = 0; });
+    at(24.3, () => { say('강도', '받아!!', 1.4, 'r shout'); st.shake = 0.5; showHint(); });
+  }
+  // 문이 터져 나가고, 차가운 빛을 등진 그림자가 곧장 달려든다
+  function breakIn() {
+    sfx.kick(true); sfx.stinger();
+    sfx.scream(-0.6, 1.0, 1.0); sfx.scream(0.1, 1.5, 1.2);
+    st.shake = 1.9; st.door = 1; st.flicker = 2.4; st.dread = 1; st.fov = 76; st.dim = 0.45; st.swing = 0.6;
+    hall.material.color.setHex(0xb7cdf5); hallLight.intensity = 60;
+    jolt(0.45); robber.g.visible = true; st.walk = 0;
+    sfx.heartbeat(false); sfx.heartbeat(true, 470);
+    for (const p of family) { p.armT = 1; p.leanT = -0.25; }
+  }
+  // 칼을 식탁에 내리꽂는다
+  function slam() {
+    sfx.stab(); st.shake = 1.5; st.stab = 1; st.topple = 1; st.fov = 56; st.flicker = Math.max(st.flicker || 0, 0.6);
+    jolt(1.0); for (const p of family) p.leanT = -0.36;
   }
   function showHint() {
     phase('wait');
@@ -264,7 +352,7 @@ body.cine .hud,body.cine #cross,body.cine #fx{display:none!important}
   function grab() {
     if (st.phase !== 'wait' || st.t < 0.7) return;
     hintEl.style.opacity = 0; hush();
-    sfx.heartbeat(false);
+    sfx.heartbeat(false); sfx.drone(false); st.dread = 0; st.fov = 62;
     phase('crumple');
     // 강도의 모든 정점을 지금 자리(세계 좌표)로 기억해 둔다
     scene.updateMatrixWorld(true);
@@ -278,12 +366,13 @@ body.cine .hud,body.cine #cross,body.cine #fx{display:none!important}
     sfx.paper();
     at(0.86, burst);
     at(2.0, () => { for (const p of family) p.stare = true; });
-    at(2.9, () => say('아내', '…여보?', 1.2));
-    at(4.1, blackout);
+    at(2.8, () => say('아내', '…여보?', 1.1));
+    at(4.2, () => say('딸', '아빠… 방금 뭐 한 거야?', 1.5));
+    at(6.0, blackout);
   }
   function burst() {
     robber.g.visible = false;
-    st.shake = 1.0; st.flicker = 1.2;
+    st.shake = 1.0; st.flicker = 1.2; flames.visible = false; cakeLight.intensity = 0; jolt(0.8);   // 촛불이 한꺼번에 꺼진다
     paper.visible = true;
     const cols = [0xf4f1ea, 0xe6e1d6, 0x1b1c21, 0x2a2b31, 0xd8a88a, 0xcfc8bb];
     const col = new THREE.Color();
@@ -309,7 +398,7 @@ body.cine .hud,body.cine #cross,body.cine #fx{display:none!important}
   const stand = { p: new V3(BX - 0.4, 1.62, -0.2), l: new V3(BX - 2.46, 1.2, 1.6) };
   function wake() {
     phase('wake');
-    dinLights.visible = false; dining.visible = false; bedLights.visible = true;
+    dinLights.visible = false; dining.visible = false; camera.fov = 62; camera.updateProjectionMatrix(); bedLights.visible = true;
     camera.position.copy(lie.p); lookCur.copy(lie.l); st.yaw = st.pitch = 0;
     lids(0); veil.style.opacity = 0; renderer.domElement.style.filter = 'blur(10px)';
     sfx.birds();
@@ -328,7 +417,7 @@ body.cine .hud,body.cine #cross,body.cine #fx{display:none!important}
   function finish() {
     if (st.done) return;
     st.done = true; st.active = false;
-    sfx.heartbeat(false); sfx.tinnitus(false);
+    sfx.heartbeat(false); sfx.drone(false); sfx.tinnitus(false); dreadEl.style.opacity = 0;
     hush(); hintEl.style.opacity = 0;
     renderer.domElement.style.filter = '';
     veil.style.transition = 'none'; veil.style.opacity = 0; lids(1);
@@ -366,23 +455,28 @@ body.cine .hud,body.cine #cross,body.cine #fx{display:none!important}
     if (st.phase === 'wait') {
       if (isFist() && st.t > 0.7) grab();
       st.nagT += dt;
-      if (st.nagT > 6.5) { st.nagT = 0; const lines = ['빨리.', '안 들려? 받으라고.', '셋 센다.']; say('강도', lines[st.nag++ % lines.length], 1.8, 'r'); st.shake = 0.15; }
+      if (st.nagT > 2.9) {
+        st.nagT = 0;
+        const lines = ['빨리!!', '안 들려?! 받으라고!', '셋.', '둘.', '하나.'], n = st.nag++ % lines.length;
+        say('강도', lines[n], 1.6, n < 2 ? 'r shout' : 'r'); st.shake = n < 2 ? 0.8 : 0.35; sfx.stab(0.35); jolt(0.3);
+      }
     }
     // 문이 벌컥
-    if (st.door !== undefined) { st.door = Math.min(1, st.door); doorPivot.rotation.y = lerp(doorPivot.rotation.y, 1.75, Math.min(1, dt * 14)); }
+    if (st.door !== undefined) { st.door = Math.min(1, st.door); doorPivot.rotation.y = lerp(doorPivot.rotation.y, 1.95, Math.min(1, dt * 26)); }
+    else { st.rattle = Math.max(0, (st.rattle || 0) - dt); st.bulge = Math.max(0, (st.bulge || 0) - dt * 5); doorPivot.rotation.y = (st.rattle ? (Math.random() - 0.5) * 0.03 : 0) + st.bulge * 0.12; }
     // 강도가 걸어 들어온다
     if (st.walk !== undefined && st.walk >= 0) {
-      st.walk += dt * 1.0;
+      st.walk += dt * 2.9;
       let d = st.walk, i = 0;
       while (i < PATH.length - 1 && d > PATH[i].distanceTo(PATH[i + 1])) { d -= PATH[i].distanceTo(PATH[i + 1]); i++; }
       const g = robber.g;
-      if (i >= PATH.length - 1) { g.position.copy(PATH[PATH.length - 1]); st.walk = -1; }
+      if (i >= PATH.length - 1) { g.position.copy(PATH[PATH.length - 1]); st.walk = -1; slam(); }
       else {
         const a = PATH[i], b = PATH[i + 1];
         g.position.copy(a).lerp(b, d / a.distanceTo(b));
-        const ph = st.walk * 7.5;
-        robber.legs[0].rotation.x = Math.sin(ph) * 0.5; robber.legs[1].rotation.x = -Math.sin(ph) * 0.5;
-        rL.rotation.x = -Math.sin(ph) * 0.3 - 0.3; rR.rotation.x = Math.sin(ph) * 0.3;
+        const ph = st.walk * 4.4;
+        robber.legs[0].rotation.x = Math.sin(ph) * 0.85; robber.legs[1].rotation.x = -Math.sin(ph) * 0.85;
+        rL.rotation.x += (-2.7 - rL.rotation.x) * Math.min(1, dt * 7); rR.rotation.x = Math.sin(ph) * 0.3;
         g.position.y = Math.abs(Math.sin(ph)) * 0.03;
         g.rotation.y = Math.atan2(b.x - a.x, b.z - a.z);
       }
@@ -391,8 +485,9 @@ body.cine .hud,body.cine #cross,body.cine #fx{display:none!important}
       // 멈춰 서서 나를 본다
       robber.legs[0].rotation.x *= 0.85; robber.legs[1].rotation.x *= 0.85; robber.g.position.y *= 0.8;
       const want = Math.atan2(camBase.x - robber.g.position.x, camBase.z - robber.g.position.z);
-      robber.g.rotation.y += (want - robber.g.rotation.y) * Math.min(1, dt * 4);
-      rL.rotation.x += (-0.5 - rL.rotation.x) * Math.min(1, dt * 4);
+      robber.g.rotation.y += (want - robber.g.rotation.y) * Math.min(1, dt * 9);
+      rL.rotation.x += (-0.95 - rL.rotation.x) * Math.min(1, dt * 22);
+      robber.upper.rotation.x += ((st.loom ? 0.34 : 0.16) - robber.upper.rotation.x) * Math.min(1, dt * 5);
       // 케이블타이를 내 쪽으로 내민다
       if (st.reach !== undefined && st.phase !== 'crumple') {
         st.reach = Math.min(1, st.reach + dt / 1.1);
@@ -405,12 +500,12 @@ body.cine .hud,body.cine #cross,body.cine #fx{display:none!important}
         const shake = st.phase === 'wait' ? Math.sin(now / 90) * 0.02 * st.shake * 6 : 0;
         rR.quaternion.copy(robber.rest[1]).slerp(qTmp, ease(st.reach)); rR.rotation.z += shake;
       } else if (st.reach === undefined) rR.rotation.x += (-0.25 - rR.rotation.x) * Math.min(1, dt * 4);
-      robber.head.rotation.set(0, 0, 0);
+      turnHead(robber, camBase, Math.min(1, dt * 10));
     }
     // 가족: 처음엔 서로/밥을, 문이 열린 뒤엔 강도를, 터진 뒤엔 나를 본다
     for (const p of family) {
-      const tgt = p.stare ? camBase : robber.g.visible ? tmp.copy(robber.g.position).setY(1.55) : tmp.copy(p.g.position).lerp(camBase, 0.5).setY(0.85);
-      turnHead(p, tgt, Math.min(1, dt * (robber.g.visible || p.stare ? 6 : 1.5)));
+      const tgt = p.stare ? camBase : robber.g.visible ? tmp.copy(robber.g.position).setY(1.85) : st.alert ? tmp.set(1.8, 1.3, -3) : tmp.copy(p.g.position).lerp(camBase, 0.5).setY(0.85);
+      turnHead(p, tgt, Math.min(1, dt * (robber.g.visible || p.stare || st.alert ? 6 : 1.5)));
       p.lean += (p.leanT - p.lean) * Math.min(1, dt * 7);
       p.upper.rotation.x = p.lean;
       const armGoal = p.armT === 2 ? -2.4 : p.armT === 1 ? -0.5 : -0.95 + Math.sin(now / 700 + p.g.position.x * 3) * 0.08;
@@ -452,16 +547,27 @@ body.cine .hud,body.cine #cross,body.cine #fx{display:none!important}
       paper.instanceMatrix.needsUpdate = true;
     }
     // 등이 흔들리고 깜빡인다
-    if (st.flicker > 0) { st.flicker -= dt; lampLight.intensity = 9 * (0.4 + Math.random() * 0.8); lamp.rotation.z = Math.sin(now / 160) * 0.12 * st.flicker; }
-    else { lampLight.intensity = 9; lamp.rotation.z *= 0.98; }
+    if (st.flicker > 0) { st.flicker -= dt; lampLight.intensity = 9 * (Math.random() < 0.3 ? 0.05 : 0.3 + Math.random() * 0.8); }
+    else lampLight.intensity = 9 * (1 - (st.dim || 0));
+    bulb.material.color.setHex(0xffe2b0).multiplyScalar(0.15 + lampLight.intensity / 10);
+    st.swing = (st.swing || 0) * Math.exp(-dt * 0.28); lamp.rotation.z = Math.sin(now / 330) * st.swing; lamp.rotation.x = Math.cos(now / 410) * st.swing * 0.5;
+    if (hallLight.intensity > 0) hallLight.intensity = 46 + Math.random() * 12;
+    if (flames.visible) { cakeLight.intensity = 0.42 + Math.random() * 0.16; flames.children.forEach((f, i) => { f.scale.y = 1.8 + Math.sin(now / 70 + i * 2) * 0.4; }); }
+    moveDishes(dt);
+    st.dreadC = (st.dreadC || 0) + ((st.dread || 0) - (st.dreadC || 0)) * Math.min(1, dt * 5);
+    dreadEl.style.opacity = st.dreadC * (0.82 + 0.18 * Math.sin(now / (st.dread > 0.9 ? 75 : 160)));
 
     // 카메라
     if (st.phase === 'dinner' || st.phase === 'wait' || st.phase === 'crumple') {
       // 강도가 들어오면 시선이 강도를 따라간다
-      const goal = robber.g.visible ? tmp2.copy(robber.g.position).setY(st.reach !== undefined ? 1.28 : 1.4) : tmp2.set(0, 0.92, -0.6);
-      if (st.phase === 'crumple' || paper.visible) goal.set(0.75, 1.15, 0.0);
-      lookCur.lerp(goal, Math.min(1, dt * 2.2));
+      const goal = robber.g.visible ? tmp2.copy(robber.g.position).setY(st.reach !== undefined ? 1.55 : 1.62) : st.alert ? tmp2.set(1.7, 1.15, -3) : tmp2.set(0, 0.86, -0.5);
+      if (st.phase === 'crumple' || paper.visible) goal.set(0.72, 1.3, 0.45);
+      lookCur.lerp(goal, Math.min(1, dt * (st.stab ? 4.5 : robber.g.visible ? 8 : 3)));
+      const fov = lerp(camera.fov, st.fov || 62, Math.min(1, dt * (st.fov > 70 ? 12 : 3)));
+      if (Math.abs(fov - camera.fov) > 0.01) { camera.fov = fov; camera.updateProjectionMatrix(); }
       camera.position.copy(camBase);
+      // 겁에 질린 숨: 몸이 뒤로 물러나고 시야가 떨린다
+      if (st.dreadC > 0.05) camera.position.add(tmp.set(Math.sin(now / 47) * 0.004, Math.sin(now / 61) * 0.006 - 0.05 * (st.stab ? 1 : 0), 0.05 * st.dreadC).multiplyScalar(st.dreadC));
       camera.lookAt(lookCur);
       camera.rotation.order = 'YXZ';
       camera.rotation.y += st.yaw; camera.rotation.x += st.pitch;

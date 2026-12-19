@@ -291,12 +291,12 @@ export function scream(pan = 0, pitch = 1, dur = 1.3) {
   s.start(t); v.start(t); s.stop(t + dur + 0.1); v.stop(t + dur + 0.1);
 }
 let heart = null;
-export function heartbeat(on) {
+export function heartbeat(on, ms = 820) {
   if (!ctx) return;
   if (on && !heart) {
     const beat = () => { if (!ok()) return; const t = ctx.currentTime, o = out(0, 0.9, t);
       tone(t, { f0: 58, f1: 40, g: 0.6, d: 0.14, out: o }); tone(t + 0.22, { f0: 52, f1: 38, g: 0.4, d: 0.16, out: o }); };
-    beat(); heart = setInterval(beat, 820);
+    beat(); heart = setInterval(beat, ms);
   } else if (!on && heart) { clearInterval(heart); heart = null; }
 }
 export function paper(pos) {
@@ -384,4 +384,56 @@ export function busEngine(level, speed, pos) {
   eng.a.frequency.setTargetAtTime(34 + (speed % 4.5) * 5 + speed * 1.6, t, 0.15);
   eng.f.frequency.setTargetAtTime(220 + speed * 40, t, 0.2);
   eng.pan.pan.setTargetAtTime(level >= 1 || !pos ? 0 : place(pos).pan, t, 0.1);
+}
+
+// ---------- 컷신: 강도 ----------
+// 주먹으로 문을 세 번 내리친다
+export function knock() {
+  if (!ok()) return;
+  const t = ctx.currentTime, o = out(0.45, 1, t);
+  [0, 0.24, 0.5].forEach((d, i) => { tone(t + d, { f0: 120, f1: 55, g: 0.7 + i * 0.15, d: 0.16, out: o }); noise(t + d, { type: 'lowpass', f0: 1100, f1: 160, g: 0.6, d: 0.14, out: o, brown: true }); });
+}
+// 잠긴 손잡이를 마구 돌린다
+export function rattle() {
+  if (!ok()) return;
+  const t = ctx.currentTime, o = out(0.45, 0.8, t);
+  for (let i = 0; i < 12; i++) { const d = i * 0.07 + rnd(0, 0.03); noise(t + d, { type: 'bandpass', f0: rnd(1500, 3200), q: 5, g: 0.6, d: 0.04, out: o }); tone(t + d, { f0: rnd(180, 260), g: 0.12, d: 0.04, out: o }); }
+}
+// 발로 문을 찬다. broke면 문틀째 터져 나간다
+export function kick(broke) {
+  if (!ok()) return;
+  const t = ctx.currentTime, o = out(0.4, 1.3, t);
+  tone(t, { f0: 95, f1: 30, g: 1.2, d: 0.55, out: o });
+  noise(t, { type: 'lowpass', f0: 2600, f1: 90, g: 1.3, a: 0.003, d: 0.6, out: o, brown: true });
+  grains(t, o, broke ? 46 : 10, broke ? 0.9 : 0.25, 500, 3200, 0.6, 0.01, 0.05);
+  if (broke) { tone(t + 0.16, { f0: 70, f1: 26, g: 1, d: 0.9, out: o }); noise(t + 0.16, { type: 'highpass', f0: 1800, f1: 500, g: 0.5, d: 0.35, out: o }); }
+}
+// 날카롭게 찢어지는 불협화음
+export function stinger() {
+  if (!ok()) return;
+  const t = ctx.currentTime, o = out(0, 0.5, t);
+  [196, 207.6, 293.7, 311.1, 880, 932].forEach((f, i) => tone(t, { wave: 'sawtooth', f0: f * 0.94, f1: f * 1.04, g: 0.2, a: 0.02, d: 1.9 - i * 0.12, lp: 2600, out: o }));
+}
+// 칼이 식탁에 꽂히고 그릇이 튄다
+export function stab(k = 1) {
+  if (!ok()) return;
+  const t = ctx.currentTime, o = out(0.25, k, t);
+  tone(t, { f0: 150, f1: 42, g: 1.1, d: 0.3, out: o });
+  noise(t, { type: 'lowpass', f0: 2400, f1: 200, g: 1, a: 0.002, d: 0.22, out: o, brown: true });
+  [1870, 2790, 4130].forEach((f, i) => tone(t + 0.01, { f0: f, g: 0.1 / (i + 1), d: 0.7, out: o }));
+  grains(t + 0.04, o, 14, 0.5, 2500, 7000, 0.28, 0.01, 0.05);
+}
+let dread = null;
+// 낮게 깔려 점점 차오르는 울림
+export function drone(on) {
+  if (on && !dread) {
+    if (!ok()) return;
+    const t = ctx.currentTime, g = ctx.createGain(); g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.12, t + 1.5); g.gain.exponentialRampToValueAtTime(0.42, t + 5.5); g.connect(bus);
+    const f = ctx.createBiquadFilter(); f.type = 'lowpass'; f.frequency.setValueAtTime(120, t); f.frequency.linearRampToValueAtTime(520, t + 12); f.connect(g);
+    const os = [36.7, 38.9, 55, 77.8].map(q => { const s = ctx.createOscillator(); s.type = 'sawtooth'; s.frequency.setValueAtTime(q, t); s.frequency.linearRampToValueAtTime(q * 1.12, t + 14); s.connect(f); s.start(t); return s; });
+    dread = { g, os };
+  } else if (!on && dread) {
+    const d = dread, t = ctx.currentTime; dread = null;
+    d.g.gain.cancelScheduledValues(t); d.g.gain.setTargetAtTime(0.0001, t, 0.03); d.os.forEach(s => s.stop(t + 0.3));
+  }
 }
