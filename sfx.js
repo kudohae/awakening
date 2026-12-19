@@ -1,0 +1,346 @@
+// 효과음: 파일 없이 코드로 합성한다(웹 오디오). 첫 클릭/키 입력 뒤에 소리가 켜진다.
+let ctx = null, bus, lp, master, white, brown, cam = null;
+let paused = false, under = false, slow = false;
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const rnd = (a, b) => a + Math.random() * (b - a);
+
+function init() {
+  ctx = new (window.AudioContext || window.webkitAudioContext)();
+  const comp = ctx.createDynamicsCompressor();
+  comp.threshold.value = -14; comp.knee.value = 12; comp.ratio.value = 5; comp.attack.value = 0.004; comp.release.value = 0.25;
+  lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 20000; lp.Q.value = 0.5;
+  master = ctx.createGain(); master.gain.value = 0.9;
+  bus = ctx.createGain();
+  bus.connect(lp); lp.connect(comp); comp.connect(master); master.connect(ctx.destination);
+  const n = ctx.sampleRate * 2;
+  white = ctx.createBuffer(1, n, ctx.sampleRate);
+  brown = ctx.createBuffer(1, n, ctx.sampleRate);
+  const w = white.getChannelData(0), b = brown.getChannelData(0);
+  let last = 0;
+  for (let i = 0; i < n; i++) { w[i] = Math.random() * 2 - 1; last = (last + 0.02 * w[i]) / 1.02; b[i] = last * 3.5; }
+  startBed();
+}
+export function unlock() {
+  if (!ctx) { try { init(); } catch { return; } }
+  if (ctx.state !== 'running') ctx.resume();
+}
+['pointerdown', 'keydown'].forEach(ev => addEventListener(ev, unlock, { capture: true }));
+export function setCamera(c) { cam = c; }
+const ok = () => ctx && ctx.state === 'running';
+
+// ---------- 재료 ----------
+// 거리와 좌우: 카메라 기준. pos가 없으면 귀 바로 앞.
+function place(pos, ref = 25) {
+  if (!pos || !cam) return { g: 1, pan: 0, d: 0 };
+  const dx = pos.x - cam.position.x, dy = pos.y - cam.position.y, dz = pos.z - cam.position.z;
+  const d = Math.hypot(dx, dy, dz);
+  const e = cam.matrixWorld.elements;          // 카메라 오른쪽 벡터 = 첫 열
+  const side = (dx * e[0] + dy * e[1] + dz * e[2]) / (d + 1);
+  return { g: clamp(ref / (d + ref * 0.4), 0, 1.6), pan: clamp(side, -0.85, 0.85), d };
+}
+function out(pan, g, t) {
+  const gn = ctx.createGain(); gn.gain.value = g;
+  if (pan && ctx.createStereoPanner) { const p = ctx.createStereoPanner(); p.pan.value = pan; gn.connect(p); p.connect(bus); }
+  else gn.connect(bus);
+  return gn;
+}
+function env(param, t, peak, a, d) {
+  param.setValueAtTime(0.0001, t);
+  param.exponentialRampToValueAtTime(Math.max(0.0002, peak), t + Math.max(0.001, a));
+  param.exponentialRampToValueAtTime(0.0001, t + a + d);
+}
+// 걸러낸 잡음 한 덩이
+function noise(t, o) {
+  const src = ctx.createBufferSource(); src.buffer = o.brown ? brown : white; src.loop = true;
+  src.playbackRate.value = o.rate || 1;
+  const f = ctx.createBiquadFilter(); f.type = o.type || 'lowpass'; f.Q.value = o.q ?? 0.8;
+  f.frequency.setValueAtTime(o.f0, t);
+  if (o.f1) f.frequency.exponentialRampToValueAtTime(o.f1, t + (o.a || 0.01) + o.d);
+  const g = ctx.createGain(); env(g.gain, t, o.g, o.a || 0.005, o.d);
+  src.connect(f); f.connect(g); g.connect(o.out);
+  src.start(t, Math.random() * 1.5); src.stop(t + (o.a || 0.005) + o.d + 0.05);
+}
+function tone(t, o) {
+  const s = ctx.createOscillator(); s.type = o.wave || 'sine';
+  s.frequency.setValueAtTime(o.f0, t);
+  if (o.f1) s.frequency.exponentialRampToValueAtTime(o.f1, t + (o.a || 0.005) + o.d);
+  const g = ctx.createGain(); env(g.gain, t, o.g, o.a || 0.005, o.d);
+  let node = s;
+  if (o.lp) { const f = ctx.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = o.lp; s.connect(f); node = f; }
+  node.connect(g); g.connect(o.out);
+  s.start(t); s.stop(t + (o.a || 0.005) + o.d + 0.05);
+}
+// 자잘한 부스러기 소리(돌, 종이, 유리)
+function grains(t, outN, n, span, fLo, fHi, g, dLo = 0.01, dHi = 0.04) {
+  for (let i = 0; i < n; i++) noise(t + Math.random() * span, { type: 'bandpass', f0: rnd(fLo, fHi), q: 2.5, g: g * rnd(0.4, 1), d: rnd(dLo, dHi), out: outN });
+}
+
+// ---------- 마법 ----------
+let humO = null;
+// 검지로 선을 긋는 동안 낮게 차오르는 울림
+export function hum(on) {
+  if (!ok()) return;
+  const t = ctx.currentTime;
+  if (on && !humO) {
+    const g = ctx.createGain(); g.gain.value = 0.0001; g.connect(bus);
+    const f = ctx.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = 300; f.Q.value = 6; f.connect(g);
+    const a = ctx.createOscillator(); a.type = 'sawtooth'; a.frequency.value = 82;
+    const b = ctx.createOscillator(); b.type = 'sine'; b.frequency.value = 165.6;
+    const c = ctx.createOscillator(); c.type = 'triangle'; c.frequency.value = 1320;
+    const cg = ctx.createGain(); cg.gain.value = 0.05; c.connect(cg); cg.connect(g);
+    a.connect(f); b.connect(f);
+    [a, b, c].forEach(o => o.start(t));
+    g.gain.exponentialRampToValueAtTime(0.16, t + 0.15);
+    f.frequency.exponentialRampToValueAtTime(2400, t + 2.5);
+    humO = { g, f, oscs: [a, b, c] };
+  } else if (!on && humO) {
+    const h = humO; humO = null;
+    h.g.gain.cancelScheduledValues(t); h.g.gain.setValueAtTime(h.g.gain.value, t);
+    h.g.gain.exponentialRampToValueAtTime(0.0001, t + 0.12);
+    h.oscs.forEach(o => o.stop(t + 0.15));
+  }
+}
+export function slice() {
+  if (!ok()) return;
+  const t = ctx.currentTime, o = out(0, 1, t);
+  noise(t, { type: 'bandpass', f0: 600, f1: 5000, q: 1.2, g: 0.7, a: 0.02, d: 0.22, out: o });
+  [2210, 3340, 5120, 7400].forEach((f, i) => tone(t + 0.01, { f0: f * rnd(0.98, 1.02), g: 0.12 / (i + 1), d: 0.9 - i * 0.15, out: o }));
+  tone(t, { f0: 90, f1: 40, g: 0.5, d: 0.25, out: o });
+}
+export function crunch(pos, size = 1) {
+  if (!ok()) return;
+  const t = ctx.currentTime, p = place(pos, 40), o = out(p.pan, p.g, t);
+  grains(t, o, Math.round(26 * Math.min(2, size)), 0.7, 700, 4200, 0.45, 0.01, 0.05);
+  noise(t, { type: 'lowpass', f0: 900, f1: 150, g: 0.5 * Math.min(1.5, size), a: 0.03, d: 0.8, out: o, brown: true });
+  tone(t, { wave: 'sawtooth', f0: 70, f1: 38, g: 0.25, a: 0.05, d: 0.9, lp: 300, out: o });
+}
+export function boom(pos, size = 1) {
+  if (!ok()) return;
+  const t = ctx.currentTime, p = place(pos, 60), o = out(p.pan, p.g, t);
+  noise(t, { type: 'highpass', f0: 2500, g: 0.6, d: 0.05, out: o });
+  noise(t, { type: 'lowpass', f0: 2200, f1: 90, g: 1.1, a: 0.008, d: 1.8 * Math.min(1.4, size), out: o, brown: true });
+  tone(t, { f0: 75, f1: 28, g: 0.9, a: 0.01, d: 1.2, out: o });
+  grains(t + 0.15, o, 30, 1.4, 800, 3500, 0.22);
+}
+export function ash(pos) {
+  if (!ok()) return;
+  const t = ctx.currentTime, p = place(pos, 50), o = out(p.pan, p.g, t);
+  noise(t, { type: 'highpass', f0: 2500, f1: 6000, g: 0.28, a: 0.5, d: 1.6, out: o });
+  noise(t, { type: 'bandpass', f0: 300, f1: 900, q: 0.7, g: 0.35, a: 0.4, d: 1.8, out: o, brown: true });
+  grains(t + 0.2, o, 40, 2, 3000, 8000, 0.08, 0.005, 0.015);
+}
+export function rumble(pos, dur = 2.5) {
+  if (!ok()) return;
+  const t = ctx.currentTime, p = place(pos, 60), o = out(p.pan, p.g, t);
+  noise(t, { type: 'lowpass', f0: 160, f1: 60, g: 1.2, a: 0.15, d: dur, out: o, brown: true });
+  grains(t, o, 16, dur * 0.8, 300, 1500, 0.35, 0.02, 0.08);
+  noise(t, { type: 'highpass', f0: 1800, g: 0.4, d: 0.08, out: o });
+}
+export function whump() {
+  if (!ok()) return;
+  const t = ctx.currentTime, o = out(0, 1, t);
+  tone(t, { f0: 140, f1: 38, g: 0.8, a: 0.01, d: 0.55, out: o });
+  noise(t, { type: 'bandpass', f0: 200, f1: 1600, q: 0.8, g: 0.5, a: 0.06, d: 0.6, out: o });
+}
+
+// ---------- 무너짐 ----------
+let lastImpact = 0, impactsThisSec = 0;
+export function impact(pos, energy) {
+  if (!ok()) return;
+  const t = ctx.currentTime;
+  if (t - lastImpact > 1) impactsThisSec = 0;
+  if (impactsThisSec > 7) return;
+  const p = place(pos, 45), s = clamp(energy, 0.1, 3);
+  if (p.g * s < 0.03) return;
+  lastImpact = t; impactsThisSec++;
+  const o = out(p.pan, p.g * Math.min(1.4, 0.35 + s * 0.4), t);
+  const dist = clamp(p.d / 200, 0, 1);          // 멀수록 고음이 깎이고 꼬리가 길다
+  noise(t, { type: 'lowpass', f0: 2600 - 1900 * dist, f1: 80, g: 0.9, a: 0.006, d: 0.5 + s * 0.6, out: o, brown: true });
+  tone(t, { f0: 62, f1: 30, g: 0.7, d: 0.4 + s * 0.2, out: o });
+  if (dist < 0.7) grains(t + 0.05, o, Math.round(8 + s * 10), 0.6 + s * 0.3, 600, 3200, 0.3);
+}
+export function creak(pos) {
+  if (!ok()) return;
+  const t = ctx.currentTime, p = place(pos, 50), o = out(p.pan, p.g, t);
+  const s = ctx.createOscillator(); s.type = 'sawtooth';
+  s.frequency.setValueAtTime(48, t); s.frequency.linearRampToValueAtTime(34, t + 1.6);
+  const lfo = ctx.createOscillator(); lfo.frequency.value = 7; const lg = ctx.createGain(); lg.gain.value = 6; lfo.connect(lg); lg.connect(s.frequency);
+  const f = ctx.createBiquadFilter(); f.type = 'bandpass'; f.frequency.value = 220; f.Q.value = 3;
+  const g = ctx.createGain(); env(g.gain, t, 0.35, 0.25, 1.4);
+  s.connect(f); f.connect(g); g.connect(o); s.start(t); lfo.start(t); s.stop(t + 1.8); lfo.stop(t + 1.8);
+  grains(t, o, 14, 1.4, 400, 2200, 0.3, 0.02, 0.06);
+}
+export function glass(pos, n = 10) {
+  if (!ok()) return;
+  const t = ctx.currentTime, p = place(pos, 35), o = out(p.pan, p.g * 0.8, t);
+  if (p.g < 0.05) return;
+  for (let i = 0; i < n; i++) tone(t + Math.random() * 0.6, { f0: rnd(2600, 7500), g: rnd(0.04, 0.12), d: rnd(0.05, 0.3), out: o });
+  noise(t, { type: 'highpass', f0: 4000, g: 0.25, d: 0.25, out: o });
+}
+export function splash(pos, size = 1) {
+  if (!ok()) return;
+  const t = ctx.currentTime, p = place(pos, 40), o = out(p.pan, p.g, t);
+  noise(t, { type: 'bandpass', f0: 1800, f1: 500, q: 0.6, g: 0.6 * Math.min(1.5, size), a: 0.01, d: 0.6 + size * 0.4, out: o });
+  for (let i = 0; i < 6; i++) tone(t + 0.1 + Math.random() * 0.5, { f0: rnd(300, 700), f1: rnd(900, 1500), g: 0.05, d: 0.06, out: o });
+}
+export function step() {
+  if (!ok()) return;
+  const t = ctx.currentTime, o = out(rnd(-0.1, 0.1), 0.5, t);
+  noise(t, { type: 'lowpass', f0: rnd(500, 800), g: 0.35, d: 0.07, out: o });
+  noise(t, { type: 'bandpass', f0: rnd(2000, 3500), q: 2, g: 0.06, d: 0.02, out: o });
+}
+
+// ---------- 도시 ----------
+let bed = null, alarm = 0, sirens = [];
+function startBed() {
+  const t = ctx.currentTime;
+  const g = ctx.createGain(); g.gain.value = 0.0001; g.connect(bus);
+  const src = ctx.createBufferSource(); src.buffer = brown; src.loop = true;
+  const f = ctx.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = 420;
+  src.connect(f); f.connect(g); src.start(t);
+  const wsrc = ctx.createBufferSource(); wsrc.buffer = white; wsrc.loop = true; wsrc.playbackRate.value = 0.5;
+  const wf = ctx.createBiquadFilter(); wf.type = 'bandpass'; wf.frequency.value = 600; wf.Q.value = 0.4;
+  const wg = ctx.createGain(); wg.gain.value = 0.015;
+  const wl = ctx.createOscillator(); wl.frequency.value = 0.07; const wlg = ctx.createGain(); wlg.gain.value = 0.012;
+  wl.connect(wlg); wlg.connect(wg.gain); wsrc.connect(wf); wf.connect(wg); wg.connect(g); wsrc.start(t); wl.start(t);
+  bed = { g, level: 0 };
+  setInterval(horn, 4000);
+}
+// 도시 소음의 크기(0: 조용, 1: 거리 한복판). 제목 화면이나 실내에서는 낮춘다.
+export function city(level) {
+  if (!ctx || !bed || bed.level === level) return;
+  bed.level = level;
+  bed.g.gain.setTargetAtTime(Math.max(0.0001, 0.12 * level), ctx.currentTime, 0.8);
+}
+function horn() {
+  if (!ok() || !bed || bed.level < 0.3 || paused || Math.random() < 0.55) return;
+  const t = ctx.currentTime, o = out(rnd(-0.8, 0.8), rnd(0.04, 0.12) * bed.level, t);
+  const f = rnd(330, 460), d = rnd(0.15, 0.5);
+  [1, 1.26].forEach(k => tone(t, { wave: 'square', f0: f * k, g: 0.5, a: 0.01, d, lp: 1400, out: o }));
+  if (Math.random() < 0.4) [1, 1.26].forEach(k => tone(t + d + 0.12, { wave: 'square', f0: f * k, g: 0.5, a: 0.01, d: d * 0.6, lp: 1400, out: o }));
+}
+// 부서진 것이 늘수록 멀리서 사이렌이 늘어나고 다가온다(0~1)
+export function setAlarm(level) {
+  if (!ok() || !bed) return;
+  level = clamp(level, 0, 1);
+  const want = level <= 0 ? 0 : 1 + Math.floor(level * 2.99);
+  while (sirens.length < want) {
+    const t = ctx.currentTime;
+    const s = ctx.createOscillator(); s.type = 'triangle'; s.frequency.value = 760;
+    const l = ctx.createOscillator(); l.frequency.value = 1 / rnd(3.5, 5); const lg = ctx.createGain(); lg.gain.value = 170;
+    l.connect(lg); lg.connect(s.frequency);
+    const f = ctx.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = 2200;
+    const g = ctx.createGain(); g.gain.value = 0.0001;
+    const p = ctx.createStereoPanner(); p.pan.value = rnd(-0.8, 0.8);
+    s.connect(f); f.connect(g); g.connect(p); p.connect(bus); s.start(t); l.start(t);
+    sirens.push({ g, p, phase: Math.random() * 6 });
+  }
+  alarm = level;
+}
+// 매 프레임: 사이렌이 천천히 오가며 커졌다 작아진다
+export function tick(now) {
+  if (!ok()) return;
+  const t = ctx.currentTime;
+  sirens.forEach((s, i) => {
+    const sway = 0.5 + 0.5 * Math.sin(now / 9000 + s.phase);
+    s.g.gain.setTargetAtTime(paused ? 0.0001 : (0.008 + 0.03 * alarm * sway) * (bed ? bed.level : 1), t, 0.5);
+    s.p.pan.setTargetAtTime(Math.sin(now / 13000 + s.phase * 2) * 0.8, t, 1);
+  });
+}
+
+// ---------- 상태 ----------
+function filt() {
+  if (!ctx) return;
+  const f = under ? 500 : slow ? 1600 : 20000;
+  lp.frequency.setTargetAtTime(f, ctx.currentTime, slow ? 0.05 : 0.15);
+}
+export function setUnder(v) { if (v !== under) { under = v; filt(); } }
+export function setSlow(v) { if (v !== slow) { slow = v; filt(); } }
+export function setPaused(v) {
+  paused = v;
+  if (ctx) master.gain.setTargetAtTime(v ? 0.0001 : 0.9, ctx.currentTime, 0.08);
+}
+
+// ---------- 오프닝 컷신 ----------
+export function clink() {
+  if (!ok()) return;
+  const t = ctx.currentTime, o = out(rnd(-0.4, 0.4), 0.5, t);
+  [1, 2.76, 5.4].forEach((k, i) => tone(t, { f0: rnd(2300, 3100) * k / (i ? 1.6 : 1), g: 0.09 / (i + 1), d: 0.25, out: o }));
+}
+export function bang() {
+  if (!ok()) return;
+  const t = ctx.currentTime, o = out(0.5, 1, t);
+  tone(t, { f0: 110, f1: 45, g: 1, d: 0.35, out: o });
+  noise(t, { type: 'lowpass', f0: 1800, f1: 120, g: 1, d: 0.5, out: o, brown: true });
+  grains(t, o, 10, 0.4, 800, 3000, 0.3);
+}
+export function scream(pan = 0, pitch = 1, dur = 1.3) {
+  if (!ok()) return;
+  const t = ctx.currentTime + Math.random() * 0.15, o = out(pan, 0.22, t);
+  const s = ctx.createOscillator(); s.type = 'sawtooth';
+  const f0 = 520 * pitch;
+  s.frequency.setValueAtTime(f0 * 0.8, t); s.frequency.exponentialRampToValueAtTime(f0 * 1.35, t + 0.25); s.frequency.exponentialRampToValueAtTime(f0 * 0.9, t + dur);
+  const v = ctx.createOscillator(); v.frequency.value = 6.5; const vg = ctx.createGain(); vg.gain.value = f0 * 0.035; v.connect(vg); vg.connect(s.frequency);
+  const g = ctx.createGain(); env(g.gain, t, 0.9, 0.06, dur);
+  [[950, 6, 1], [1650, 8, 0.6], [2900, 10, 0.35]].forEach(([fq, q, k]) => {
+    const f = ctx.createBiquadFilter(); f.type = 'bandpass'; f.frequency.value = fq * (0.9 + pitch * 0.1); f.Q.value = q;
+    const fg = ctx.createGain(); fg.gain.value = k * 3; s.connect(f); f.connect(fg); fg.connect(g);
+  });
+  g.connect(o);
+  noise(t, { type: 'bandpass', f0: 2500, q: 1, g: 0.05, a: 0.06, d: dur, out: o });
+  s.start(t); v.start(t); s.stop(t + dur + 0.1); v.stop(t + dur + 0.1);
+}
+let heart = null;
+export function heartbeat(on) {
+  if (!ctx) return;
+  if (on && !heart) {
+    const beat = () => { if (!ok()) return; const t = ctx.currentTime, o = out(0, 0.9, t);
+      tone(t, { f0: 58, f1: 40, g: 0.6, d: 0.14, out: o }); tone(t + 0.22, { f0: 52, f1: 38, g: 0.4, d: 0.16, out: o }); };
+    beat(); heart = setInterval(beat, 820);
+  } else if (!on && heart) { clearInterval(heart); heart = null; }
+}
+export function paper(pos) {
+  if (!ok()) return;
+  const t = ctx.currentTime, o = out(0, 1, t);
+  grains(t, o, 60, 0.9, 1500, 6500, 0.5, 0.006, 0.03);
+  noise(t, { type: 'highpass', f0: 1200, f1: 4000, g: 0.35, a: 0.3, d: 0.6, out: o });
+  tone(t + 0.85, { f0: 160, f1: 40, g: 1, d: 0.5, out: o });
+  noise(t + 0.85, { type: 'lowpass', f0: 3000, f1: 200, g: 0.9, d: 0.7, out: o });
+  grains(t + 0.9, o, 40, 1.2, 2000, 7000, 0.18, 0.005, 0.02);
+}
+let ring = null;
+export function tinnitus(on) {
+  if (!ctx) return;
+  const t = ctx.currentTime;
+  if (on && !ring) {
+    const s = ctx.createOscillator(); s.frequency.value = 4100;
+    const g = ctx.createGain(); g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.05, t + 0.3);
+    s.connect(g); g.connect(master); s.start(t); ring = { s, g };
+  } else if (!on && ring) { ring.g.gain.setTargetAtTime(0.0001, t, 0.3); ring.s.stop(t + 1.5); ring = null; }
+}
+// 갑자기 모든 소리가 끊긴다(암전)
+export function cut(sec) {
+  if (!ctx) return;
+  const t = ctx.currentTime;
+  master.gain.cancelScheduledValues(t); master.gain.setValueAtTime(0.0001, t);
+  master.gain.setTargetAtTime(0.9, t + sec, 0.4);
+}
+export function birds() {
+  if (!ok()) return;
+  const t0 = ctx.currentTime;
+  for (let k = 0; k < 4; k++) {
+    const o = out(rnd(-0.7, 0.7), 0.12, t0), t = t0 + k * rnd(0.6, 1.4);
+    for (let i = 0; i < 3 + (Math.random() * 3 | 0); i++) tone(t + i * 0.11, { f0: rnd(3000, 4200), f1: rnd(4500, 6000), g: 0.5, d: 0.07, out: o });
+  }
+}
+export function sheets() {
+  if (!ok()) return;
+  const t = ctx.currentTime, o = out(0, 0.6, t);
+  noise(t, { type: 'bandpass', f0: 1500, f1: 700, q: 0.5, g: 0.25, a: 0.2, d: 0.8, out: o });
+}
+export function door() {
+  if (!ok()) return;
+  const t = ctx.currentTime, o = out(0, 0.7, t);
+  tone(t, { wave: 'sawtooth', f0: 300, f1: 180, g: 0.08, a: 0.1, d: 0.6, lp: 900, out: o });
+  tone(t + 0.7, { f0: 90, f1: 50, g: 0.6, d: 0.25, out: o });
+}

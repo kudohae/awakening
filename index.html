@@ -1,0 +1,223 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>각성</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Black+Han+Sans&family=IBM+Plex+Sans+KR:wght@400;600;700&display=swap" rel="stylesheet">
+<style>
+:root{--ink:#eef3f6;--dim:#9fb0bb;--line:rgba(255,255,255,.14);--magic:#59f0d0;--left:#c4a0ff;--warn:#ff6b4a;--title:"Black Han Sans","IBM Plex Sans KR",sans-serif}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;overflow:hidden;background:#0b0f14;color:var(--ink);font:15px/1.5 "IBM Plex Sans KR",system-ui,"Malgun Gothic",sans-serif;user-select:none}
+canvas#view{position:fixed;inset:0;width:100%;height:100%;display:block;transition:filter .35s}
+body.t-slow canvas#view{filter:saturate(.55) contrast(1.06) brightness(.97)}
+body.t-stop canvas#view{filter:saturate(.08) contrast(1.12) brightness(.9)}
+canvas#fx{position:fixed;inset:0;width:100%;height:100%;pointer-events:none}
+#vignette,#timeTint,#water{position:fixed;inset:0;pointer-events:none}
+#water{display:none;background:linear-gradient(180deg,rgba(40,120,140,.55),rgba(5,30,45,.92))}
+body.underwater #water{display:block}
+#vignette{box-shadow:inset 0 0 0 0 rgba(89,240,208,0);transition:box-shadow .35s}
+body.magic #vignette{box-shadow:inset 0 0 140px 10px rgba(89,240,208,.28)}
+#timeTint{opacity:0;transition:opacity .35s;background:radial-gradient(ellipse at center,rgba(120,90,255,0) 45%,rgba(120,90,255,.28) 100%)}
+body.t-slow #timeTint{opacity:.7}
+body.t-stop #timeTint{opacity:1;background:radial-gradient(ellipse at center,rgba(200,215,255,0) 40%,rgba(170,190,255,.38) 100%)}
+
+/* ---- HUD ---- */
+.hud{position:fixed;pointer-events:none;text-shadow:0 1px 3px rgba(0,0,0,.6)}
+#top{top:16px;left:18px;display:flex;align-items:center;gap:14px}
+#mode{font:12px/1 var(--title);letter-spacing:.06em;padding:6px 10px;border-radius:4px;border:1px solid var(--line);background:rgba(0,0,0,.35)}
+body.magic #mode{background:var(--magic);color:#062a22;border-color:transparent}
+#score{display:flex;align-items:baseline;gap:6px}
+#broken{font:30px/1 var(--title);color:#fff}
+#score small{color:var(--dim);font-size:12px}
+#clock{font:600 13px/1 "IBM Plex Sans KR";color:var(--dim);letter-spacing:.05em}
+#timechip{font:13px/1 var(--title);padding:6px 10px;border-radius:4px;background:rgba(150,120,255,.85);color:#fff;display:none}
+body.t-slow #timechip,body.t-stop #timechip{display:block}
+body.t-stop #timechip{background:#e9efff;color:#1d2340}
+#legend{top:16px;right:18px;width:236px;font-size:12px;color:#d6dee4;background:linear-gradient(180deg,rgba(8,12,16,.55),rgba(8,12,16,.25));border-left:2px solid var(--magic);padding:8px 10px 8px 12px}
+#legend h4{margin:6px 0 3px;font:12px/1 var(--title);letter-spacing:.05em;color:var(--magic)}
+#legend h4.l{color:var(--left)}
+#legend div{display:flex;justify-content:space-between;gap:8px;padding:1px 0}
+#legend div span:first-child{letter-spacing:.06em}
+#legend .k{margin-top:6px;color:var(--dim)}
+#legend kbd{font:inherit;color:#fff;background:rgba(255,255,255,.12);border-radius:3px;padding:0 4px}
+#feed{left:18px;bottom:16px;width:min(420px,60vw)}
+#feed ol{margin:0;padding:0;list-style:none;display:flex;flex-direction:column-reverse;gap:4px}
+#feed li{font-size:13px;padding:5px 10px;background:linear-gradient(90deg,rgba(0,0,0,.55),rgba(0,0,0,0));border-left:3px solid var(--magic);animation:feed 9s forwards}
+#feed li.l{border-left-color:var(--left)}
+#feed .e{font-family:var(--title);color:var(--magic);margin:0 4px}
+#feed li.l .e{color:var(--left)}
+@keyframes feed{0%{opacity:0;transform:translateX(-12px)}4%{opacity:1;transform:none}80%{opacity:1}100%{opacity:0}}
+#cam{right:18px;bottom:16px;width:260px;padding:8px;display:none;background:rgba(8,12,16,.6);border:1px solid var(--line);border-radius:8px}
+#cam.on{display:block}
+#camBox{position:relative;width:244px;height:183px;border-radius:6px;overflow:hidden;background:#05080b}
+#camBox video,#camBox canvas{position:absolute;inset:0;width:100%;height:100%}
+#camBox video{transform:scaleX(-1);opacity:.55;object-fit:cover}
+#handInfo,#headInfo{font-size:12px;color:var(--dim);margin-top:6px}
+#cross{position:fixed;left:50%;top:50%;width:12px;height:12px;margin:-6px 0 0 -6px;border:2px solid rgba(255,255,255,.75);border-radius:50%;pointer-events:none}
+body.magic #cross{display:none}
+#toast{position:fixed;left:50%;top:76px;transform:translateX(-50%);padding:8px 18px;font:15px/1.4 var(--title);letter-spacing:.03em;opacity:0;transition:opacity .3s;pointer-events:none;background:rgba(0,0,0,.55);border-top:1px solid var(--magic);border-bottom:1px solid var(--magic)}
+#toast.on{opacity:1}
+body.nohud .hud,body.nohud #cross,body.nohud #toast{display:none!important}
+body.title .hud,body.title #cross{display:none!important}
+
+/* ---- 메뉴 화면 공통 ---- */
+.screen{position:fixed;inset:0;z-index:10;display:none}
+.screen.on{display:flex}
+.btn{display:flex;align-items:center;gap:12px;width:100%;font:20px/1 var(--title);letter-spacing:.04em;color:#e8eef2;background:linear-gradient(90deg,rgba(255,255,255,.07),rgba(255,255,255,0));border:0;border-left:3px solid transparent;padding:14px 18px;margin:0 0 6px;cursor:pointer;text-align:left;transition:all .15s}
+.btn:hover,.btn:focus-visible{outline:none;border-left-color:var(--magic);background:linear-gradient(90deg,rgba(89,240,208,.22),rgba(89,240,208,0));color:#fff;padding-left:24px}
+.btn.primary{color:#062a22;background:linear-gradient(90deg,var(--magic),rgba(89,240,208,.35));border-left-color:#fff}
+.btn.primary:hover{color:#031a15;padding-left:24px}
+.btn small{font:13px/1.2 "IBM Plex Sans KR";color:inherit;opacity:.7;margin-left:auto}
+.btn:disabled{opacity:.45;cursor:default}
+
+/* 제목 */
+#start{background:linear-gradient(90deg,rgba(5,8,12,.92) 0%,rgba(5,8,12,.7) 38%,rgba(5,8,12,.05) 70%);align-items:center}
+#start.on{display:flex}
+#start .col{width:min(440px,90vw);margin-left:7vw}
+#logo{font:120px/0.9 var(--title);margin:0;letter-spacing:.02em;background:linear-gradient(180deg,#fff 30%,#9ff6e4);-webkit-background-clip:text;background-clip:text;color:transparent;filter:drop-shadow(0 0 28px rgba(89,240,208,.35))}
+#sub{font:14px/1 var(--title);letter-spacing:.55em;color:var(--magic);margin:6px 0 18px 4px}
+#tag{color:#c9d4dc;margin:0 0 26px;font-size:16px}
+#status{min-height:44px;margin-top:10px;color:var(--magic);font-size:14px}
+#status .bar{height:3px;background:rgba(255,255,255,.12);margin-top:8px;overflow:hidden}
+#status .bar i{display:block;height:100%;width:30%;background:var(--magic);animation:load 1.2s infinite ease-in-out}
+@keyframes load{0%{transform:translateX(-100%)}100%{transform:translateX(340%)}}
+#start .meta{display:flex;justify-content:space-between;align-items:center;color:var(--dim);font-size:12px;margin-top:20px;border-top:1px solid var(--line);padding-top:10px}
+#start .meta b{color:#fff;font-weight:600}
+#start .note{color:#7f8f9a;font-size:12px;margin-top:8px}
+
+/* 조작법 */
+#howto{background:rgba(4,7,10,.88);backdrop-filter:blur(6px);align-items:center;justify-content:center;z-index:12}
+#howto .wrap{width:min(1000px,94vw)}
+#howto h2{font:44px/1 var(--title);margin:0 0 4px}
+#howto .lead{color:var(--dim);margin:0 0 18px}
+.cols{display:grid;grid-template-columns:1.25fr 1fr;gap:22px}
+.cards h3{font:16px/1 var(--title);letter-spacing:.06em;margin:0 0 8px;color:var(--magic)}
+.cards.l h3{color:var(--left)}
+.card{display:grid;grid-template-columns:150px 1fr;gap:10px;align-items:center;padding:9px 12px;margin-bottom:6px;background:linear-gradient(90deg,rgba(255,255,255,.06),rgba(255,255,255,.01));border-left:2px solid rgba(89,240,208,.6)}
+.cards.l .card{border-left-color:rgba(196,160,255,.7)}
+.card .g{font-size:22px;letter-spacing:1px;white-space:nowrap}
+.card b{font:17px/1.1 var(--title);display:block;margin-bottom:2px}
+.card span{color:#b9c5ce;font-size:13px}
+#howto .keys{color:var(--dim);font-size:13px;margin-top:14px}
+#howto kbd{font:inherit;color:#fff;background:rgba(255,255,255,.12);border-radius:3px;padding:0 5px}
+#howto .close{margin-top:16px;width:260px}
+
+/* 일시정지 */
+#pause{background:rgba(4,7,10,.72);backdrop-filter:blur(4px) saturate(.5);align-items:center}
+#pause .col{width:min(380px,90vw);margin-left:9vw}
+#pause h2{font:64px/1 var(--title);margin:0 0 6px}
+#pause p{color:var(--dim);margin:0 0 22px}
+
+/* 죽음 */
+#dead{background:radial-gradient(ellipse at center,rgba(80,0,0,.25),rgba(15,0,0,.88));align-items:center;justify-content:center;text-align:center;animation:fadein .8s}
+@keyframes fadein{from{opacity:0}to{opacity:1}}
+#dead .small{font:16px/1 var(--title);letter-spacing:.5em;color:#ff8f7a;margin-bottom:12px}
+#dead h2{font:56px/1.1 var(--title);margin:0 0 14px;color:#fff;text-shadow:0 0 30px rgba(255,60,40,.5)}
+#dead .stats{display:flex;gap:28px;justify-content:center;margin:0 0 26px;color:#e6c9c9}
+#dead .stats b{display:block;font:34px/1 var(--title);color:#fff}
+#dead .col{width:300px;margin:0 auto;text-align:left}
+#dead .btn:hover{border-left-color:var(--warn);background:linear-gradient(90deg,rgba(255,107,74,.22),rgba(255,107,74,0))}
+</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+</head>
+<body class="title">
+<canvas id="view"></canvas>
+<canvas id="fx"></canvas>
+<div id="timeTint"></div>
+<div id="water"></div>
+<div id="vignette"></div>
+<div id="cross"></div>
+
+<div id="top" class="hud">
+  <em id="mode">이동</em>
+  <div id="score"><span id="broken">0</span><small>채 무너뜨림</small></div>
+  <span id="clock">00:00</span>
+  <span id="timechip"></span>
+</div>
+<div id="legend" class="hud">
+  <h4>한 손 · 부수기</h4>
+  <div><span>☝️ 선 → 다른 손 모양</span><span>지우기(절단)</span></div>
+  <div><span>✊ … ✋</span><span>폭발</span></div>
+  <div><span>✋ → ✊</span><span>구김</span></div>
+  <div><span>✊ 내려치기</span><span>균열</span></div>
+  <div><span>✋ 밀기</span><span>충격파</span></div>
+  <div><span>🖕 들이대기</span><span>재</span></div>
+  <h4>두 손</h4>
+  <div><span>✋✋ 두 손 들기</span><span>이동(마우스 시점)</span></div>
+  <div class="k"><kbd>`</kbd> 화면 정리 · <kbd>Esc</kbd> 메뉴</div>
+</div>
+<div id="feed" class="hud"><ol id="logList"></ol></div>
+<div id="cam" class="hud"><div id="camBox"><video id="video" playsinline muted></video><canvas id="camOverlay" width="320" height="240"></canvas></div><div id="handInfo">웹캠 꺼짐</div><div id="headInfo"></div></div>
+<div id="toast"></div>
+
+<div id="start" class="screen on">
+  <div class="col">
+    <h1 id="logo">각성</h1>
+    <div id="sub">AWAKENING</div>
+    <p id="tag">어느 날 아침 눈을 떴더니, 손짓 한 번에 도시가 갈라졌다.<br>바다 한가운데 떠 있는 이 섬에서.</p>
+    <div id="menu">
+      <button class="btn primary" id="go">깨어나기 <small>웹캠 켜기</small></button>
+      <button class="btn" id="nocam">웹캠 없이 걷기 <small>키보드 시험</small></button>
+      <button class="btn" id="howtoBtn">손짓 익히기</button>
+      <button class="btn" id="newCity">다른 섬으로</button>
+    </div>
+    <div id="status"></div>
+    <div class="meta"><span>섬 <b id="seed"></b></span><span>상반신이 화면에 들어오게, 밝은 곳에서</span></div>
+    <div class="note">웹캠 영상은 이 컴퓨터 안에서만 처리되고 어디로도 보내지지 않아요.</div>
+  </div>
+</div>
+
+<div id="howto" class="screen">
+  <div class="wrap">
+    <h2>손짓 익히기</h2>
+    <p class="lead">손을 카메라 앞에 들면 마법이 깨어나고, 손을 멈춘 자리가 화면 한가운데가 된다.</p>
+    <div class="cols">
+      <div class="cards">
+        <h3>한 손 — 부수기</h3>
+        <div class="card"><div class="g">☝️〰️ ✋✊</div><div><b>지우기</b><span>검지를 세우면 시작, 그린 길 그대로가 칼날. 검지가 아닌 손 모양이 되는 순간 그 선과 겹치는 모든 것이 사라진다.</span></div></div>
+        <div class="card"><div class="g">✊ ⏳ ✋</div><div><b>폭발</b><span>주먹에 힘을 모았다가 쫙 펴면 안에서 터진다.</span></div></div>
+        <div class="card"><div class="g">✋ → ✊</div><div><b>구김</b><span>편 손을 꽉 쥐면 종이처럼 구겨진다.</span></div></div>
+        <div class="card"><div class="g">✊ ⤓</div><div><b>균열</b><span>주먹으로 내려치면 땅이 갈라진다.</span></div></div>
+        <div class="card"><div class="g">✋ ➜</div><div><b>충격파</b><span>편 손을 화면 쪽으로 밀어낸다.</span></div></div>
+        <div class="card"><div class="g">🖕</div><div><b>재</b><span>중지를 세워 들이대면 흔적도 없이 재가 되어 흩어진다.</span></div></div>
+      </div>
+      <div>
+        <div class="cards">
+          <h3>두 손</h3>
+          <div class="card"><div class="g">✋ ✋</div><div><b>걷기로 돌아가기</b><span>두 손을 함께 들면 마법이 잠잠해지고 마우스로 다시 둘러볼 수 있다. 한 손만 남기면 다시 마법.</span></div></div>
+        </div>
+      </div>
+    </div>
+    <div class="keys"><kbd>WASD</kbd> 걷기 · <kbd>Shift</kbd> 뛰기 · <kbd>Space</kbd> 점프 · <kbd>`</kbd> 화면 정리 · <kbd>V</kbd> 웹캠 화면 ·
+      웹캠 없이 시험: <kbd>1</kbd>~<kbd>6</kbd> 마법</div>
+    <button class="btn primary close" id="howtoClose">알겠다</button>
+  </div>
+</div>
+
+<div id="pause" class="screen">
+  <div class="col">
+    <h2>멈춤</h2>
+    <p>세상은 숨을 죽이고 기다린다.</p>
+    <button class="btn primary" id="resume">계속하기</button>
+    <button class="btn" id="howtoBtn2">손짓 익히기</button>
+    <button class="btn" id="retry2">이 섬 처음부터</button>
+    <button class="btn" id="newCity2">다른 섬으로</button>
+  </div>
+</div>
+
+<div id="dead" class="screen">
+  <div>
+    <div class="small">YOU DIED</div>
+    <h2 id="deadMsg"></h2>
+    <div class="stats"><div><b id="deadBroken">0</b>무너뜨린 건물</div><div><b id="deadTime">00:00</b>버틴 시간</div></div>
+    <div class="col">
+      <button class="btn" id="retry">이 섬 처음부터 <small>R</small></button>
+      <button class="btn" id="newCity3">다른 섬으로 <small>N</small></button>
+    </div>
+  </div>
+</div>
+<script type="module" src="main.js"></script>
+</body>
+</html>
