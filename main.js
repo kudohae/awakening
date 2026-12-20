@@ -7,7 +7,7 @@ import * as sfx from './sfx.js?v=3';
 import { makeOpening } from './opening.js?v=4';
 import { makeCity, CELL, CURB, polyLen, pointAt, slicePoly, offsetPoly, inside } from './city.js';
 import { planBuses, DOOR_AHEAD } from './buses.js?v=3';
-import { makeNet, randomCode, CODE_RE } from './net.js?v=2';
+import { makeNet, randomCode, CODE_RE } from './net.js?v=3';
 import { makeHandLog } from './handlog.js';
 import { makeHands, classify, handScreen, toNdc, FIST, OPEN, INDEX, THUMB, MIDDLE, POSE_NAMES, CHARGE_MIN, CHARGE_FULL } from './gesture.js';
 import RAPIER from 'https://cdn.jsdelivr.net/npm/@dimforge/rapier3d-compat@0.14.0/rapier.es.js';
@@ -2994,8 +2994,9 @@ async function joinRoom(code) {
   } catch (e) {
     if (e.type === 'reseed') { drawCode('그 방의 섬으로 가는 중…'); return; }       // 곧 페이지가 새로 열린다
     joining = false;
-    console.warn('방 접속 실패:', e.type, e.message);
-    drawCode(e.type === 'full' ? e.message : JOIN_FAIL[e.type] || '접속 서버에 닿지 못했어요. 잠시 뒤 다시 해 보세요.', true);
+    console.warn('방 접속 실패:', e.type, e.message, e.diag || '');
+    // 무엇이 막혔는지 알 수 있게 ICE 진단을 함께 보여 준다
+    drawCode((e.type === 'full' ? e.message : JOIN_FAIL[e.type] || '접속 서버에 닿지 못했어요. 잠시 뒤 다시 해 보세요.') + (e.diag ? ' [' + e.diag + ']' : ''), true);
   }
 }
 let ticker = null, drawnAt = performance.now();      // drawnAt: 마지막으로 화면을 그린 때

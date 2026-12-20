@@ -2,40 +2,36 @@
 // 방을 처음 연 사람이 방장이고 모두 방장에게 붙는다(별 모양). 방장이 나가면 들어온 순서대로 다음 사람이 이어받는다.
 // 이 파일은 누가 누구와 이어졌는지만 다룬다. 무엇을 주고받는지는 main.js가 정한다.
 const LIB = 'https://cdn.jsdelivr.net/npm/peerjs@1.5.5/+esm';
-const PREFIX = 'awakening-isle-v1-', CHUNK = 15000, TIMEOUT = 12000, MAX = 8;
+const PREFIX = 'awakening-isle-v1-', CHUNK = 15000, TIMEOUT = 15000, MAX = 8;   // 중계를 거치면 잇는 데 몇 초 더 걸린다
 
-// Metered TURN/STUN servers. Replace the credentials below with a newly
-// generated credential before deploying (the previously shared one is exposed).
+// 서로를 찾는 길(ICE). 먼저 직접 잇기를 해 보고(STUN으로 공유기 밖 주소를 알아낸다), 안 되면 Metered 중계(TURN)를 거친다.
+// 다른 동네 사람, 휴대폰 핫스팟, 같은 컴퓨터의 두 창(공유기가 자기에게 되돌려 보내지 못하는 경우)은 중계가 있어야 이어진다.
+// 이 정보는 브라우저에 그대로 보이므로 감출 수 없다. Metered 대시보드에서 사용량 한도를 걸어 두고, 새면 새로 발급한다.
+const TURN_USER = '3537be21c9484d9debd747c3', TURN_PASS = 'bjTRPQwccviHvi9h';
 const ICE_SERVERS = [
-  { urls: 'stun:stun.relay.metered.ca:80' },
-  {
-    urls: 'turn:global.relay.metered.ca:80',
-    username: '3537be21c9484d9debd747c3',
-    credential: 'bjTRPQwccviHvi9h'
-  },
-  {
-    urls: 'turn:global.relay.metered.ca:80?transport=tcp',
-    username: '3537be21c9484d9debd747c3',
-    credential: 'bjTRPQwccviHvi9h'
-  },
-  {
-    urls: 'turn:global.relay.metered.ca:443',
-    username: '3537be21c9484d9debd747c3',
-    credential: 'bjTRPQwccviHvi9h'
-  },
-  {
-    urls: 'turns:global.relay.metered.ca:443?transport=tcp',
-    username: '3537be21c9484d9debd747c3',
-    credential: 'bjTRPQwccviHvi9h'
-  }
+  { urls: ['stun:stun.l.google.com:19302', 'stun:stun.relay.metered.ca:80'] },
+  { urls: ['turn:global.relay.metered.ca:80', 'turn:global.relay.metered.ca:80?transport=tcp', 'turn:global.relay.metered.ca:443', 'turns:global.relay.metered.ca:443?transport=tcp'],
+    username: TURN_USER, credential: TURN_PASS },
 ];
+// ?relay: 중계만 쓰게 한다(중계가 되는지 따로 확인할 때)
+const RELAY_ONLY = new URLSearchParams(location.search).has('relay');
+const PEER_OPTIONS = { config: { iceServers: ICE_SERVERS, iceTransportPolicy: RELAY_ONLY ? 'relay' : 'all' } };
 
-const PEER_OPTIONS = {
-  config: {
-    iceServers: ICE_SERVERS,
-    iceTransportPolicy: 'relay' // 진단용: TURN 중계만 강제
-  }
-};
+// 연결이 안 됐을 때 어디까지 갔는지 적는다: 찾은 길의 종류(직접/공유기 밖/중계)와 ICE 상태
+const KIND = { host: '직접', srflx: '공유기 밖', prflx: '공유기 밖', relay: '중계' };
+async function iceDiag(pc) {
+  if (!pc) return '연결을 시작하지 못함';
+  const mine = {}, theirs = {};
+  try {
+    (await pc.getStats()).forEach(r => {
+      const k = KIND[r.candidateType]; if (!k) return;
+      if (r.type === 'local-candidate') mine[k] = (mine[k] || 0) + 1;
+      if (r.type === 'remote-candidate') theirs[k] = (theirs[k] || 0) + 1;
+    });
+  } catch { /* 이미 닫힘 */ }
+  const fmt = o => Object.keys(o).length ? Object.entries(o).map(([k, n]) => `${k} ${n}`).join(', ') : '없음';
+  return `ICE ${pc.iceConnectionState} · 내 길: ${fmt(mine)} · 상대 길: ${fmt(theirs)}${RELAY_ONLY ? ' · 중계만' : ''}`;
+}
 export const CODE_RE = /^[A-Z0-9]{4}$/;
 export function randomCode() {
   const L = 'ABCDEFGHJKLMNPQRSTUVWXYZ', D = '23456789', pick = s => s[Math.floor(Math.random() * s.length)];
@@ -135,7 +131,13 @@ export function makeNet(hooks) {
     return new Promise((res, rej) => {
       const conn = me.connect(id, { serialization: 'raw', reliable: true });
       let done = false;
-      const fail = (type, msg) => { if (done) return; done = true; clearTimeout(t); me.off('error', onErr); try { conn.close(); } catch { /* */ } rej(Object.assign(new Error(msg), { type })); };
+      const fail = async (type, msg) => {
+        if (done) return; done = true; clearTimeout(t); me.off('error', onErr);
+        const diag = type === 'timeout' ? await iceDiag(conn.peerConnection) : '';
+        if (diag) console.warn('연결 실패:', diag);
+        try { conn.close(); } catch { /* */ }
+        rej(Object.assign(new Error(msg), { type, diag }));
+      };
       const t = setTimeout(() => fail('timeout', '상대와 직접 연결하지 못함'), TIMEOUT);
       const onErr = e => { if (e.type === 'peer-unavailable') fail('none', '그 방이 없음'); };
       me.on('error', onErr);
@@ -186,7 +188,7 @@ export function makeNet(hooks) {
     me.on('connection', accept);
     let last = null;
     for (let k = 0; k < 4; k++) {
-      try { const m = await dial(PREFIX + code, { seed: hooks.seed() }); startBeat(); hooks.welcome(m, false); hooks.roster(net.roster); return m; } catch (e) { last = e; if (e.type !== 'none') { if (e.type === 'full' || e.type === 'reseed') break; continue; } }
+      try { const m = await dial(PREFIX + code, { seed: hooks.seed() }); startBeat(); hooks.welcome(m, false); hooks.roster(net.roster); return m; } catch (e) { last = e; if (e.type !== 'none') { if (e.type === 'full' || e.type === 'reseed' || (e.type === 'timeout' && k >= 1)) break; continue; } }   // 길이 막힌 것은 두 번이면 충분하다
       // 아무도 없다: 내가 방을 연다. 그 사이 누가 먼저 열었으면 다시 붙어 본다
       try { room = await open(PREFIX + code); } catch (e) { last = e; if (e.type === 'unavailable-id') { await wait(800); continue; } break; }
       room.on('connection', accept);
