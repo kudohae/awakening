@@ -5,7 +5,7 @@ import * as THREE from 'three';
 const V3 = THREE.Vector3;
 const KEY = 'awakening.story.v1';
 const BLOODY = { soldiers: 6, broken: 120 };   // 이 선을 넘으면 뉴스가 '테러범'으로 부른다
-const UNLOCK = { explode: 3, quake: 3, wave: 4, slow: 5, stop: 6 };  // 날짜별로 몸이 받아들이는 힘(그 전엔 못 쓴다)
+const UNLOCK = { explode: 3, quake: 3, wave: 4, float: 4, slow: 5, stop: 6 };  // 날짜별로 몸이 받아들이는 힘(그 전엔 못 쓴다)
 
 const CSS = `
 #obj{position:fixed;left:18px;top:62px;font:15px/1.45 var(--title,sans-serif);color:#e8e2d6;text-shadow:0 1px 2px #000;pointer-events:none;max-width:46vw}
@@ -132,7 +132,8 @@ export function makeStory(ctx) {
   function guards(at, n, kinds, R0, R1) {
     for (let i = 0; i < n; i++) {
       const a = i / n * Math.PI * 2 + Math.random() * 0.5, r = R0 + Math.random() * (R1 - R0);
-      const x = at.x + Math.cos(a) * r, z = at.z + Math.sin(a) * r;
+      // 건물 안에 서지 않게 가장 가까운 길 위로 옮긴다
+      const q = ctx.nearRoad(at.x + Math.cos(a) * r, at.z + Math.sin(a) * r).p, x = q.x + (Math.random() - 0.5) * 3, z = q.z + (Math.random() - 0.5) * 3;
       if (!plan.onIsland(x, z)) continue;
       ctx.enemies.spawn(kinds[i % kinds.length], new V3(x, ctx.surfaceY(x, z), z), { yaw: Math.atan2(at.x - x, at.z - z) + (Math.random() - 0.5) * 1.5 });
     }

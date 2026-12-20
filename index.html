@@ -143,6 +143,10 @@ body.multi #newCity,body.multi #multi,body.multi #newCity2,body.multi #retry2{di
 #howto kbd{font:inherit;color:#fff;background:rgba(255,255,255,.12);border-radius:3px;padding:0 5px}
 #howto .close{margin-top:16px;width:260px}
 
+#credits{background:rgba(4,7,10,.9);align-items:center;z-index:12}
+#credits .col{width:min(480px,90vw);margin-left:9vw}
+#credits h2{font:48px/1 var(--title);margin:0 0 10px}
+#credits ul{margin:12px 0 22px;padding-left:18px;color:#c9d4dc;line-height:1.8}
 /* 일시정지 */
 #pause{background:rgba(4,7,10,.72);backdrop-filter:blur(4px) saturate(.5);align-items:center}
 #pause .col{width:min(380px,90vw);margin-left:9vw}
@@ -192,6 +196,7 @@ body.multi #newCity,body.multi #multi,body.multi #newCity2,body.multi #retry2{di
   <h4>두 손</h4>
   <div><span>✋✋ 두 손 들기</span><span>이동(마우스 시점)</span></div>
   <div><span>🤘🤘 두 손 뿔</span><span>시간 정지(8)</span></div>
+  <div><span>✋✋ 머리 위로</span><span>공중부양(Q)</span></div>
   <h4>총(손을 내렸을 때)</h4>
   <div><span>좌클릭 · 우클릭</span><span>쏘기 · 조준</span></div>
   <div><span><kbd>R</kbd> · <kbd>T</kbd></span><span>탄창 빼기 · 넣기</span></div>
@@ -221,6 +226,7 @@ body.multi #newCity,body.multi #multi,body.multi #newCity2,body.multi #retry2{di
       <button class="btn" id="multi">함께하기 <small>참여코드로 멀티플레이</small></button>
       <button class="btn" id="howtoBtn">손짓 익히기</button>
       <button class="btn" id="newCity">다른 섬으로</button>
+      <button class="btn" id="creditsBtn">만든 것들</button>
     </div>
     <div id="inRoom"><b id="titleRoom"></b><button id="leaveRoom">방 나가기</button></div>
     <div id="status"></div>
@@ -270,6 +276,23 @@ body.multi #newCity,body.multi #multi,body.multi #newCity2,body.multi #retry2{di
   </div>
 </div>
 
+<div id="credits" class="screen">
+  <div class="col">
+    <h2>만든 것들</h2>
+    <p>각성(AWAKENING) — 기획 kudohae</p>
+    <ul>
+      <li>three.js — MIT</li>
+      <li>Rapier 물리 엔진(dimforge) — Apache-2.0</li>
+      <li>MediaPipe 손·얼굴 인식(Google) — Apache-2.0</li>
+      <li>PeerJS — MIT</li>
+      <li>Downtown City MegaKit — Quaternius, CC0</li>
+      <li>Food Kit — Kenney, CC0</li>
+      <li>사람·총·차의 모양과 소리는 코드로 만들었다</li>
+    </ul>
+    <button class="btn primary" id="creditsClose">돌아가기</button>
+  </div>
+</div>
+
 <div id="pause" class="screen">
   <div class="col">
     <h2>멈춤</h2>
@@ -299,6 +322,6 @@ body.multi #newCity,body.multi #multi,body.multi #newCity2,body.multi #retry2{di
     </div>
   </div>
 </div>
-<script type="module" src="main.js?v=25"></script>
+<script type="module" src="main.js?v=27"></script>
 </body>
 </html>

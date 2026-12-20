@@ -208,6 +208,12 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
       await page.keyboard.press('KeyC');
       const hp = await page.evaluate(() => { __game.hurt(30, '시험'); return __game.player.hp; });
       check('체력: 다치면 줄어든다', hp === 70, `체력 ${hp}`);
+      // 공중부양: Q를 누르고 있으면 떠오른다
+      const fy0 = await page.evaluate(() => __game.player.body.translation().y);
+      await page.keyboard.down('KeyQ'); await page.waitForFunction(y => __game.player.body.translation().y > y + 1.5, fy0, { timeout: 15000 }).catch(() => {}); await page.keyboard.up('KeyQ');
+      const fy1 = await page.evaluate(() => __game.player.body.translation().y);
+      check('공중부양(Q)', fy1 > fy0 + 1.5, `${fy0.toFixed(1)} → ${fy1.toFixed(1)}`);
+      await page.waitForFunction(() => __game.player.grounded, null, { timeout: 15000 }).catch(() => {});
     }
 
     // 적: 출동, 사격 주고받기, 마법, 뒤지기

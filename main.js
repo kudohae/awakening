@@ -12,7 +12,7 @@ import { makeHandLog } from './handlog.js';
 import { makeGunplay } from './gunplay.js?v=4';
 import { makeWorkbench } from './workbench.js?v=2';
 import { makeEnemies } from './enemies.js?v=2';
-import { makeStory } from './story.js?v=2';
+import { makeStory } from './story.js?v=3';
 import { ATTACH, enemyDrop, crateDrop } from './gun.js';
 import { makeHands, classify, handScreen, toNdc, FIST, OPEN, INDEX, THUMB, MIDDLE, HORN, POSE_NAMES, CHARGE_MIN, CHARGE_FULL } from './gesture.js?v=2';
 import RAPIER from 'https://cdn.jsdelivr.net/npm/@dimforge/rapier3d-compat@0.14.0/rapier.es.js';
@@ -2565,8 +2565,13 @@ function updatePlayer(dt) {
   const mv = walkDir().multiplyScalar((player.crouch ? WALK * 0.45 : running() ? RUN : WALK) * dt);
   player.eye += ((player.crouch ? 0.05 : EYE_OFF) - player.eye) * Math.min(1, dt * 10);
   if (tryBoard(mv)) return;
+  // 공중부양: Q를 누르고 있거나 두 손을 펴서 머리 위로 들면 떠오른다(몸이 조금씩 먹힌다)
+  const now = performance.now(), lift = !paused && !story.overlay && story.allows('float') && player.hp > 15 &&
+    (keys.has('KeyQ') || [...hands.values()].filter(h => h.pose === OPEN && h.ry < 0.22 && now - h.seen < 300).length >= 2);
+  if (lift) { player.vy += ((p.y > groundH(p.x, p.z) + 60 ? 0 : 3.2) - player.vy) * Math.min(1, dt * 3); player.grounded = false; player.hp -= dt * 1.2; player.hurtAt = now; player.floatT = (player.floatT || 0) + dt; }
+  else player.floatT = 0;
   if (mode === 'move' && !paused && keys.has('Space') && player.grounded) { if (player.crouch) player.crouch = false; else { player.vy = JUMP; player.grounded = false; } }
-  player.vy -= 20 * dt;
+  if (!lift) player.vy -= 20 * dt;
   mv.y = player.vy * dt;
   // 물리는 1/60초마다만 나아간다. 화면이 더 자주 그려지면 아직 반영되지 않은 움직임을 이어서 더한다(안 그러면 그만큼 느려진다)
   // 다른 사람과 겹치면 서로 비켜선다
@@ -3272,6 +3277,8 @@ $('go').addEventListener('click', () => startVision());
 const newSeed = () => { location.search = '?seed=' + Math.floor(Math.random() * 999999); };
 for (const id of ['howtoBtn', 'howtoBtn2']) $(id).addEventListener('click', () => $('howto').classList.add('on'));
 $('howtoClose').addEventListener('click', () => $('howto').classList.remove('on'));
+$('creditsBtn').addEventListener('click', () => $('credits').classList.add('on'));
+$('creditsClose').addEventListener('click', () => $('credits').classList.remove('on'));
 for (const id of ['newCity', 'newCity2']) $(id).addEventListener('click', newSeed);
 for (const id of ['retry', 'retry2']) $(id).addEventListener('click', restart);
 for (const id of ['menuBtn', 'menuBtn2']) $(id).addEventListener('click', toMenu);
