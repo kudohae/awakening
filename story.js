@@ -5,6 +5,7 @@ import * as THREE from 'three';
 const V3 = THREE.Vector3;
 const KEY = 'awakening.story.v1';
 const BLOODY = { soldiers: 6, broken: 120 };   // 이 선을 넘으면 뉴스가 '테러범'으로 부른다
+const TAKE_SEC = 3;   // 증거를 뜯어내는 시간(초)
 const UNLOCK = { explode: 3, quake: 3, wave: 4, float: 4, slow: 5, stop: 6 };  // 날짜별로 몸이 받아들이는 힘(그 전엔 못 쓴다)
 
 const CSS = `
@@ -310,7 +311,7 @@ export function makeStory(ctx) {
   }
 
   // ---------- 매 화면 ----------
-  function update() {
+  function update(dt = 0) {
     if (!on || overlay || !run) return;
     const s = run.steps[run.i];
     if (!s) return;
@@ -322,6 +323,12 @@ export function makeStory(ctx) {
     cctv.classList.toggle('on', watch); if (watch) drawCctv(me);
     if (s.kind === 'leave' && d > s.r) { cctv.classList.remove('on'); const D = DAYS[S.day]; run.i++; show(); sleep(D.night); return; }
     if (s.kind === 'tower' && d < s.r) { run.i++; show(); choice(); return; }
+    if (run.taking) {
+      run.taking.t += dt;
+      if (d > s.r + 1.5) { run.taking = null; ctx.toast('손을 뗐다 — 처음부터 다시'); }
+      else if (run.taking.t >= TAKE_SEC) { run.taking = null; S.evidence++; ctx.toast(`증거 확보 (${S.evidence}/3) — 아지트로 가져가서 무진에게 보낸다`); next(); return; }
+      else { objEl.innerHTML = `<b>${S.day}일차</b>뜯어내는 중… ${Math.round(run.taking.t / TAKE_SEC * 100)}%<small>자리를 뜨면 처음부터</small>`; return; }
+    }
     objEl.innerHTML = `<b>${S.day}일차</b>${s.text} — ${s.kind === 'leave' ? `${Math.max(0, Math.round(s.r - d))}m 남음` : `${Math.round(d)}m`}${s.sub ? `<small>${s.sub}</small>` : ''}`;
   }
   // F: 지금 단계의 물건·사람·입구를 다룬다. 다뤘으면 true
@@ -329,7 +336,11 @@ export function makeStory(ctx) {
     if (!on || overlay || !run) return false;
     const s = run.steps[run.i], me = ctx.me();
     if (s && dist(me, s.at) < s.r + 0.6) {
-      if (s.kind === 'take') { S.evidence++; ctx.toast(`증거 확보 (${S.evidence}/3) — 아지트로 가져가서 무진에게 보낸다`); next(); return true; }
+      if (s.kind === 'take') {
+        // 뜯어내는 데 시간이 걸리고 소리가 난다. 그동안 자리를 뜨면 처음부터
+        if (!run.taking) { run.taking = { t: 0 }; ctx.enemies.noise(new V3(s.at.x, ctx.surfaceY(s.at.x, s.at.z), s.at.z), 45); ctx.sfx.clink?.(); }
+        return true;
+      }
       if (s.kind === 'enter') { next(); openHideout(); return true; }
       if (s.kind === 'capture') {
         if (!run.boss?.surrender) { ctx.toast('아직 맞서고 있다 — 먼저 쓰러뜨려야 한다'); return true; }
@@ -350,6 +361,8 @@ export function makeStory(ctx) {
     get state() { return S; },
     sites,
     saved() { const s = load(); return s && !s.ended ? s : null; },
+    // 다른 섬에서 하던 이야기(그 섬으로 가야 이어진다)
+    elsewhere() { try { const s = JSON.parse(localStorage.getItem(KEY)); return s && !s.ended && s.seed !== plan.seed ? s : null; } catch { return null; } },
     // 새로 시작하거나(fresh) 저장한 날의 아침부터
     start(newGame) { on = true; S = (!newGame && load()) || fresh(); if (S.ended) S = fresh(); beginDay(); if (S.day === 1 && newGame) prologue(); },
     retry() { if (!on) return; S = load() || fresh(); beginDay(false); },

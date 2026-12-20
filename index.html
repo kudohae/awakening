@@ -67,6 +67,7 @@ body.nohud #hp{display:none}
 #handInfo,#headInfo,#visStats{font-size:12px;color:var(--dim);margin-top:6px}
 #cross{position:fixed;left:50%;top:50%;width:12px;height:12px;margin:-6px 0 0 -6px;border:2px solid rgba(255,255,255,.75);border-radius:50%;pointer-events:none}
 body.magic #cross{display:none}
+body.hitmark #cross{border-color:#ff5a46;transform:scale(1.6) rotate(45deg);border-radius:0;transition:none}
 #bus{left:50%;bottom:22px;transform:translateX(-50%);display:none;align-items:center;gap:12px;padding:9px 16px;background:rgba(8,12,16,.72);border:1px solid var(--line);border-radius:8px;white-space:nowrap;font-size:13px;color:#d6dee4}
 #bus.on{display:flex}
 #bus b{font:18px/1 var(--title);color:#fff;padding:5px 9px;border-radius:4px}
@@ -322,6 +323,6 @@ body.multi #newCity,body.multi #multi,body.multi #newCity2,body.multi #retry2{di
     </div>
   </div>
 </div>
-<script type="module" src="main.js?v=29"></script>
+<script type="module" src="main.js?v=30"></script>
 </body>
 </html>

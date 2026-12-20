@@ -12,7 +12,7 @@ import { makeHandLog } from './handlog.js';
 import { makeGunplay } from './gunplay.js?v=4';
 import { makeWorkbench } from './workbench.js?v=2';
 import { makeEnemies } from './enemies.js?v=2';
-import { makeStory } from './story.js?v=4';
+import { makeStory } from './story.js?v=5';
 import { ATTACH, enemyDrop, crateDrop } from './gun.js';
 import { makeHands, classify, handScreen, toNdc, FIST, OPEN, INDEX, THUMB, MIDDLE, HORN, POSE_NAMES, CHARGE_MIN, CHARGE_FULL } from './gesture.js?v=2';
 import RAPIER from 'https://cdn.jsdelivr.net/npm/@dimforge/rapier3d-compat@0.14.0/rapier.es.js';
@@ -2921,7 +2921,9 @@ function showModes() {
   for (const b of document.querySelectorAll('#modes button')) b.classList.toggle('on', b.dataset.m === playMode);
   const sv = story.saved();
   $('storyInfo').innerHTML = playMode !== 'story' ? '파괴할수록 군이 출동한다. 부착물은 모두 주어진다.'
-    : sv && !newGame ? `${sv.day}일차 아침부터 이어서 · 증거 ${sv.evidence}/3 <a href="#" id="storyNew">처음부터</a>` : newGame || !sv ? '누명을 쓴 연구원 한재윤의 엿새. 오프닝부터 시작한다.' : '';
+    : sv && !newGame ? `${sv.day}일차 아침부터 이어서 · 증거 ${sv.evidence}/3 <a href="#" id="storyNew">처음부터</a>`
+    : story.elsewhere() && !newGame ? `섬 #${story.elsewhere().seed}에서 ${story.elsewhere().day}일차까지 했다 <a href="?seed=${story.elsewhere().seed}">그 섬으로</a> · 여기서 새로 하면 그 저장은 지워진다`
+    : '누명을 쓴 연구원 한재윤의 엿새. 오프닝부터 시작한다.';
   $('storyNew')?.addEventListener('click', e => { e.preventDefault(); newGame = true; showModes(); });
 }
 for (const b of document.querySelectorAll('#modes button')) b.addEventListener('click', () => { playMode = b.dataset.m; showModes(); });
@@ -2950,7 +2952,7 @@ function updateHp(dt) {
 function bulletHit(hit, vel) {
   const p = hit.point, P = hit.object.userData.P, n = vel.clone().normalize().negate();
   const foe = hit.object.userData.enemy;
-  if (foe) { enemies.damage(foe, 34, vel, !!hit.object.userData.head); for (let k = 0; k < 4; k++) dustP.spawn(p.x, p.y, p.z, -n.x + (Math.random() - 0.5), Math.random(), -n.z + (Math.random() - 0.5), 0.4); return; }
+  if (foe) { enemies.damage(foe, 34, vel, !!hit.object.userData.head); sfx.hit(p, false); document.body.classList.add('hitmark'); clearTimeout(bulletHit.t); bulletHit.t = setTimeout(() => document.body.classList.remove('hitmark'), 110); for (let k = 0; k < 4; k++) dustP.spawn(p.x, p.y, p.z, -n.x + (Math.random() - 0.5), Math.random(), -n.z + (Math.random() - 0.5), 0.4); return; }
   for (let k = 0; k < 5; k++) debrisP.spawn(p.x + n.x * 0.05, p.y + n.y * 0.05, p.z + n.z * 0.05, n.x * 3 + (Math.random() - 0.5) * 4, n.y * 3 + Math.random() * 3, n.z * 3 + (Math.random() - 0.5) * 4, 0.3 + Math.random() * 0.4);
   for (let k = 0; k < 3; k++) dustP.spawn(p.x, p.y, p.z, n.x * 1.5 + (Math.random() - 0.5), n.y * 1.5 + Math.random() * 0.6, n.z * 1.5 + (Math.random() - 0.5), 0.6 + Math.random() * 0.8);
   sfx.hit(p, !!(P && (P.car || P.kind === 'bus')));
@@ -3651,7 +3653,7 @@ function step(now, draw) {
     gp.update(dt, gunReady());
     updateHp(dt);
     heatTick();
-    story.update();
+    story.update(dt);
     if (enemies.list.length && !paused && !story.overlay) {
       const crushers = [];
       for (const P of pieces) if (P.dynamic && P.body && !P.mir) { const v = P.body.linvel(), sp = Math.hypot(v.x, v.y, v.z); if (sp > 5 && P.vol > 0.5) crushers.push({ p: P.mesh.position, r: Math.min(P.r3, 6), v: sp, vx: v.x, vz: v.z }); }
