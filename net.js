@@ -17,21 +17,30 @@ const ICE_SERVERS = [
 const RELAY_ONLY = new URLSearchParams(location.search).has('relay');
 const PEER_OPTIONS = { config: { iceServers: ICE_SERVERS, iceTransportPolicy: RELAY_ONLY ? 'relay' : 'all' } };
 
-// 연결이 안 됐을 때 어디까지 갔는지 적는다: 찾은 길의 종류(직접/공유기 밖/중계)와 ICE 상태
+// 연결이 안 됐을 때 어디까지 갔는지: 시작부터 지켜본다(연결이 닫힌 뒤에는 브라우저가 찾았던 길을 알려 주지 않는다)
 const KIND = { host: '직접', srflx: '공유기 밖', prflx: '공유기 밖', relay: '중계' };
-async function iceDiag(pc) {
-  if (!pc) return '연결을 시작하지 못함';
-  const mine = {}, theirs = {};
-  try {
-    const st = await Promise.race([pc.getStats(), new Promise((_, no) => setTimeout(() => no(new Error('stats')), 1500))]);   // 진단 때문에 멈추지 않게
-    st.forEach(r => {
-      const k = KIND[r.candidateType]; if (!k) return;
-      if (r.type === 'local-candidate') mine[k] = (mine[k] || 0) + 1;
-      if (r.type === 'remote-candidate') theirs[k] = (theirs[k] || 0) + 1;
-    });
-  } catch { /* 이미 닫힘 */ }
-  const fmt = o => Object.keys(o).length ? Object.entries(o).map(([k, n]) => `${k} ${n}`).join(', ') : '없음';
-  return `ICE ${pc.iceConnectionState} · 내 길: ${fmt(mine)} · 상대 길: ${fmt(theirs)}${RELAY_ONLY ? ' · 중계만' : ''}`;
+const typeOf = c => KIND[/ typ (\w+)/.exec(c || '')?.[1]];
+function watchIce(conn) {
+  const w = { t0: performance.now(), mine: {}, theirs: {}, flow: [], hooked: false };
+  const add = (o, c) => { const k = typeOf(c); if (k) o[k] = (o[k] || 0) + 1; };
+  const hook = () => {
+    const pc = conn.peerConnection;
+    if (w.hooked || !pc) return;
+    w.hooked = true;
+    pc.addEventListener('icecandidate', e => add(w.mine, e.candidate?.candidate));
+    pc.addEventListener('iceconnectionstatechange', () => w.flow.push(`${pc.iceConnectionState}@${((performance.now() - w.t0) / 1000).toFixed(1)}s`));
+    pc.addEventListener('icecandidateerror', e => { if (e.errorCode !== 701) w.err = `${e.errorCode} ${e.url || ''}`.trim(); });
+    const addIce = pc.addIceCandidate.bind(pc);
+    pc.addIceCandidate = c => { add(w.theirs, c?.candidate); return addIce(c); };
+  };
+  hook();
+  w.timer = setInterval(hook, 50);   // 연결 객체가 조금 늦게 생기는 경우
+  w.text = () => {
+    clearInterval(w.timer);
+    const fmt = o => Object.keys(o).length ? Object.entries(o).map(([k, n]) => `${k} ${n}`).join(', ') : '없음';
+    return `${((performance.now() - w.t0) / 1000).toFixed(1)}초 · ICE ${w.flow.join('→') || '시작 안 됨'} · 내 길: ${fmt(w.mine)} · 상대 길: ${fmt(w.theirs)}${w.err ? ' · 중계 오류 ' + w.err : ''}${w.why ? ' · 끊긴 이유 ' + w.why : ''}${RELAY_ONLY ? ' · 중계만' : ''}`;
+  };
+  return w;
 }
 export const CODE_RE = /^[A-Z0-9]{4}$/;
 export function randomCode() {
@@ -131,18 +140,19 @@ export function makeNet(hooks) {
   function dial(id, hello) {
     return new Promise((res, rej) => {
       const conn = me.connect(id, { serialization: 'raw', reliable: true });
+      const ice = watchIce(conn);
       let done = false;
-      const fail = async (type, msg) => {
+      const fail = (type, msg) => {
         if (done) return; done = true; clearTimeout(t); me.off('error', onErr);
-        const diag = type === 'timeout' ? await iceDiag(conn.peerConnection) : '';
+        const diag = ice.text();
         if (diag) console.warn('연결 실패:', diag);
         try { conn.close(); } catch { /* */ }
-        rej(Object.assign(new Error(msg), { type, diag }));
+        rej(Object.assign(new Error(msg), { type, diag: type === 'timeout' ? diag : '' }));
       };
       const t = setTimeout(() => fail('timeout', '상대와 직접 연결하지 못함'), TIMEOUT);
       const onErr = e => { if (e.type === 'peer-unavailable') fail('none', '그 방이 없음'); };
       me.on('error', onErr);
-      conn.on('error', () => fail('timeout', '상대와 직접 연결하지 못함'));
+      conn.on('error', err => { ice.why = err?.type || err?.message || String(err); fail('timeout', '상대와 직접 연결하지 못함'); });
       conn.on('open', () => {
         const L = wire(conn, (L, m) => {
           if (!done) {
@@ -150,7 +160,7 @@ export function makeNet(hooks) {
             if (m.t === 'reseed') { hooks.reseed(m.seed); return fail('reseed', '이 방의 섬으로 이동하는 중'); }
             if (m.t === 'nothost') return fail('nothost', '아직 방장이 아님');
             if (m.t !== 'welcome') return;
-            done = true; clearTimeout(t); me.off('error', onErr);
+            done = true; clearTimeout(t); me.off('error', onErr); ice.text();
             up = L; net.n = m.n; net.roster = m.list; net.on = true; net.host = false;
             res(m);
             return;

@@ -7,7 +7,7 @@ import * as sfx from './sfx.js?v=3';
 import { makeOpening } from './opening.js?v=4';
 import { makeCity, CELL, CURB, polyLen, pointAt, slicePoly, offsetPoly, inside } from './city.js';
 import { planBuses, DOOR_AHEAD } from './buses.js?v=3';
-import { makeNet, randomCode, CODE_RE } from './net.js?v=4';
+import { makeNet, randomCode, CODE_RE } from './net.js?v=5';
 import { makeHandLog } from './handlog.js';
 import { makeHands, classify, handScreen, toNdc, FIST, OPEN, INDEX, THUMB, MIDDLE, POSE_NAMES, CHARGE_MIN, CHARGE_FULL } from './gesture.js';
 import RAPIER from 'https://cdn.jsdelivr.net/npm/@dimforge/rapier3d-compat@0.14.0/rapier.es.js';
