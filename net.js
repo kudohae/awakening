@@ -30,7 +30,12 @@ const ICE_SERVERS = [
   }
 ];
 
-const PEER_OPTIONS = { config: { iceServers: ICE_SERVERS } };
+const PEER_OPTIONS = {
+  config: {
+    iceServers: ICE_SERVERS,
+    iceTransportPolicy: 'relay' // 진단용: TURN 중계만 강제
+  }
+};
 export const CODE_RE = /^[A-Z0-9]{4}$/;
 export function randomCode() {
   const L = 'ABCDEFGHJKLMNPQRSTUVWXYZ', D = '23456789', pick = s => s[Math.floor(Math.random() * s.length)];
