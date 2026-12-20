@@ -1,0 +1,113 @@
+// 자동 점검: 게임을 헤드리스 브라우저로 띄워서 기본 동작이 깨지지 않았는지 본다.
+// 실행: node tools/smoke.cjs [--seed 1234] [--shot 경로.png]
+// 필요: playwright(전역 설치), python3(정적 서버)
+const { spawn } = require('child_process');
+const path = require('path');
+const { chromium } = require('playwright');
+
+const args = process.argv.slice(2);
+const opt = (k, d) => { const i = args.indexOf(k); return i >= 0 ? args[i + 1] : d; };
+const SEED = opt('--seed', '1234');
+const SHOT = opt('--shot', null);
+const PORT = 8000 + Math.floor(Math.random() * 1000);
+const ROOT = path.resolve(__dirname, '..');
+
+const results = [];
+const check = (name, ok, info = '') => { results.push({ name, ok, info }); console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}${info ? ' — ' + info : ''}`); };
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+(async () => {
+  const server = spawn('python3', ['-m', 'http.server', String(PORT), '--bind', '127.0.0.1'], { cwd: ROOT, stdio: 'ignore' });
+  await sleep(600);
+  const browser = await chromium.launch({ args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'] });
+  const errors = [];
+  try {
+    const page = await browser.newPage({ viewport: { width: 800, height: 450 } });
+    page.on('pageerror', e => errors.push('pageerror: ' + e.message));
+    page.on('console', m => { if (m.type() === 'error') errors.push('console: ' + m.text()); });
+
+    const t0 = Date.now();
+    await page.goto(`http://127.0.0.1:${PORT}/index.html?seed=${SEED}`);
+    await page.waitForFunction(() => window.__game && window.__game.pieces && window.__game.pieces.length > 0, null, { timeout: 90000 });
+    const init = await page.evaluate(() => ({ pieces: __game.pieces.length, bodies: __game.world.bodies.len(), cars: __game.cars.length }));
+    check('섬 생성', init.pieces > 100, `조각 ${init.pieces}, 물리 몸체 ${init.bodies}, 차 ${init.cars}, ${((Date.now() - t0) / 1000).toFixed(1)}초`);
+
+    // 웹캠 없이 들어가서 오프닝을 건너뛴다
+    await page.click('#nocam');
+    await sleep(300);
+    const op = await page.evaluate(() => __game.opening.active);
+    check('오프닝 시작', op === true);
+    await page.evaluate(() => __game.opening.finish());
+    await page.waitForFunction(() => !__game.opening.active && !document.body.classList.contains('title'), null, { timeout: 10000 });
+    await sleep(1500);   // 착지
+
+    // 걷기
+    const p0 = await page.evaluate(() => { const t = __game.player.body.translation(); return { x: t.x, y: t.y, z: t.z }; });
+    // 소프트웨어 렌더링에서는 게임 시간이 실제보다 느리게 흐르므로 결과가 나올 때까지 기다린다
+    await page.keyboard.down('KeyW');
+    await page.waitForFunction(p0 => { const t = __game.player.body.translation(); return Math.hypot(t.x - p0.x, t.z - p0.z) > 2; }, p0, { timeout: 20000 }).catch(() => {});
+    await page.keyboard.up('KeyW');
+    const p1 = await page.evaluate(() => { const t = __game.player.body.translation(); return { x: t.x, y: t.y, z: t.z }; });
+    const moved = Math.hypot(p1.x - p0.x, p1.z - p0.z);
+    check('걷기', moved > 2, `${moved.toFixed(2)}m 이동, 높이 ${p1.y.toFixed(2)}`);
+
+    // 마법: 가까운 건물을 바라보게 하고 시험 키로 쓴다
+    const aim = () => page.evaluate(() => {
+      const g = __game, t = g.player.body.translation();
+      let best = null, bd = 1e9;
+      for (const p of g.pieces) {
+        if (!p.mesh || p.dynamic || p.kind !== 'bld') continue;
+        const m = p.mesh.position, d = Math.hypot(m.x - t.x, m.z - t.z);
+        if (d > 6 && d < 40 && d < bd && m.y > t.y - 1) { bd = d; best = m; }
+      }
+      if (!best) return null;
+      g.look(Math.atan2(-(best.x - t.x), -(best.z - t.z)), 0);
+      return bd;
+    });
+    // 마법마다 섬을 처음 모습으로 되돌려서 서로 영향을 주지 않게 한다(폭발 잔해에 깔려 죽기도 한다)
+    const fresh = async () => {
+      await page.evaluate(() => __game.restart());
+      await page.waitForFunction(() => !__game.player.dead && __game.player.grounded, null, { timeout: 15000 }).catch(() => {});
+      return page.evaluate(() => ({ n: __game.pieces.length, b: __game.broken.size }));
+    };
+    const castKey = async (key, label, shift) => {
+      const r = await fresh();
+      if (r.n !== init.pieces || r.b !== 0) check(label + ' 전 되돌리기', false, `조각 ${r.n}(처음 ${init.pieces}), 부서짐 ${r.b}`);
+      const d = await aim();
+      const before = await page.evaluate(() => ({ n: __game.pieces.length, b: __game.broken.size }));
+      if (shift) await page.keyboard.down('Shift');
+      await page.keyboard.press(key);
+      if (shift) await page.keyboard.up('Shift');
+      await page.waitForFunction(b => __game.pieces.length !== b.n || __game.broken.size !== b.b, before, { timeout: 15000 }).catch(() => {});
+      await sleep(500);
+      const after = await page.evaluate(() => ({ n: __game.pieces.length, b: __game.broken.size }));
+      const changed = after.n !== before.n || after.b !== before.b;
+      check(label, changed, `대상 거리 ${d == null ? '없음' : d.toFixed(1) + 'm'}, 조각 ${before.n}→${after.n}, 부서짐 ${before.b}→${after.b}`);
+    };
+    await castKey('Digit1', '자르기');
+    await castKey('Digit2', '폭발');
+    await castKey('Digit3', '구기기');
+    await castKey('Digit4', '땅 가르기');
+    await castKey('Digit5', '장풍');
+    await castKey('Digit6', '재로 만들기');
+
+    // 몇 초 더 돌려서 물리가 터지지 않는지 본다
+    const fps = await page.evaluate(() => new Promise(res => { let n = 0; const s = performance.now(); const f = () => { n++; if (performance.now() - s < 3000) requestAnimationFrame(f); else res(n / 3); }; requestAnimationFrame(f); }));
+    const st = await page.evaluate(() => ({ n: __game.pieces.length, nan: __game.pieces.some(p => p.mesh && !Number.isFinite(p.mesh.position.y)) }));
+    check('3초 더 돌리기', !st.nan, `약 ${fps.toFixed(0)} fps (소프트웨어 렌더링이라 실제보다 느림), 조각 ${st.n}${st.nan ? ', 위치가 NaN인 조각 있음' : ''}`);
+    const r = await fresh();
+    check('다시 시작하면 처음 모습', r.n === init.pieces && r.b === 0, `조각 ${r.n}(처음 ${init.pieces}), 부서짐 ${r.b}`);
+
+    if (SHOT) await page.screenshot({ path: SHOT });
+  } catch (e) {
+    check('예외 없이 끝남', false, e.message.split('\n')[0]);
+  } finally {
+    const real = errors.filter(e => !/favicon|net::ERR_|Failed to load resource/.test(e));
+    check('콘솔 오류 없음', real.length === 0, real.slice(0, 5).join(' | '));
+    await browser.close();
+    server.kill();
+    const bad = results.filter(r => !r.ok).length;
+    console.log(bad ? `\n${bad}개 실패` : '\n모두 통과');
+    process.exit(bad ? 1 : 0);
+  }
+})();

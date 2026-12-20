@@ -3420,8 +3420,9 @@ function audioFrame(now, dt) {
 const shakeOff = new V3();
 function frame(now) { drawnAt = performance.now(); step(now, true); requestAnimationFrame(frame); }
 function step(now, draw) {
-  const dt = Math.min(0.05, (now - last) / 1000);
-  last = now;
+  // 첫 화면의 rAF 시각은 모듈을 다 읽은 시각보다 이를 수 있고, 함께할 때는 보조 타이머와 rAF가 번갈아 부른다. 거꾸로 간 시간은 0으로 본다
+  const dt = clamp((now - last) / 1000, 0, 0.05);
+  last = Math.max(last, now);
   pumpVision(now);
   updateTime(dt, now);
   if (opening.active) {
