@@ -2968,7 +2968,9 @@ function goneIds() {
   return out;
 }
 function clearIds(ids) {
-  for (const id of ids) { const P = byId.get(id); if (!P) continue; if (P.kind === 'bld' && P.foot > 12) rubbleAt(P); removePiece(P, true); }
+  const lots = [];
+  for (const id of ids) { const P = byId.get(id); if (!P) continue; if (P.kind === 'bld' && P.foot > 12) lots.push(rubbleAt(P)); removePiece(P, true); }
+  for (const L of lots) fenceAround(L, lots);
 }
 // 군이 밤새 헐어 낸 자리: 낮은 잔해 더미와 공사 펜스. 그 위로 걸어 다닐 수 있다
 const rubbleGroup = new THREE.Group(); scene.add(rubbleGroup);
@@ -2996,7 +2998,15 @@ function rubbleAt(P) {
     im.castShadow = im.receiveShadow = true;
     rubbleGroup.add(im);
   }
-  // 펜스: 테두리를 1m 밖으로 두르고, 길 쪽 한 칸은 비워 둔다
+  const c = at(cx, cz), body = world.createRigidBody(RAPIER.RigidBodyDesc.fixed().setTranslation(c.x, groundH(c.x, c.z) + 0.2, c.z).setRotation({ x: q.x, y: q.y, z: q.z, w: q.w }));
+  world.createCollider(RAPIER.ColliderDesc.cuboid(sx * 0.45, 0.2, sz * 0.45).setCollisionGroups(GR.body), body);
+  rubbleBodies.push(body);
+  return { q: q.clone(), o: o.clone(), sx, sz, cx, cz, rnd };
+}
+// 펜스: 테두리를 1m 밖으로 두르고, 한 칸은 비워 둔다. 이웃한 철거지 안으로 들어가는 칸은 빼서 한 울타리로 묶는다
+function fenceAround(L, lots) {
+  const { q, o, sx, sz, cx, cz, rnd } = L, at = (lx, lz) => new V3(lx, 0, lz).applyQuaternion(q).add(o);
+  const inside = (w, M) => { const l = w.clone().sub(M.o).applyQuaternion(M.q.clone().invert()); return Math.abs(l.x - M.cx) < M.sx / 2 + 1.6 && Math.abs(l.z - M.cz) < M.sz / 2 + 1.6; };
   const gapSide = Math.floor(rnd() * 4);
   for (let side = 0; side < 4; side++) {
     const along = side % 2 ? sz + 2 : sx + 2, segs = Math.max(1, Math.round(along / 2.4));
@@ -3006,6 +3016,7 @@ function rubbleAt(P) {
       const lx = side === 0 ? cx + t * (sx + 2) : side === 1 ? cx + sx / 2 + 1 : side === 2 ? cx - t * (sx + 2) : cx - sx / 2 - 1;
       const lz = side === 0 ? cz - sz / 2 - 1 : side === 1 ? cz + t * (sz + 2) : side === 2 ? cz + sz / 2 + 1 : cz - t * (sz + 2);
       const w = at(lx, lz), y = groundH(w.x, w.z);
+      if (lots.some(M => M !== L && inside(w, M))) continue;
       const panel = new THREE.Mesh(rubbleBox, i % 2 ? fenceMat : fenceStripe);
       panel.scale.set(along / segs - 0.05, 2, 0.06);
       panel.position.set(w.x, y + 1, w.z);
@@ -3014,10 +3025,6 @@ function rubbleAt(P) {
       rubbleGroup.add(panel);
     }
   }
-  // 발밑: 잔해 위를 걷도록 낮은 판 하나
-  const c = at(cx, cz), body = world.createRigidBody(RAPIER.RigidBodyDesc.fixed().setTranslation(c.x, groundH(c.x, c.z) + 0.2, c.z).setRotation({ x: q.x, y: q.y, z: q.z, w: q.w }));
-  world.createCollider(RAPIER.ColliderDesc.cuboid(sx * 0.45, 0.2, sz * 0.45).setCollisionGroups(GR.body), body);
-  rubbleBodies.push(body);
 }
 function clearRubble() {
   for (const ch of rubbleGroup.children.slice()) { rubbleGroup.remove(ch); if (ch.isInstancedMesh) ch.dispose(); }
@@ -3199,7 +3206,7 @@ function updateTime(dt, now) {
   if (paused || onTitle() || story?.overlay) target = (paused || story?.overlay) && !net.on ? 0 : 1;   // 함께할 때는 메뉴를 열어도 세상이 멈추지 않는다
   time.scale += (target - time.scale) * Math.min(1, dt * 9);
   if (Math.abs(time.scale - target) < 0.004) time.scale = target;
-  const st = time.punchT > -0.5 ? '' : time.scale < 0.02 ? 'stop' : time.scale < 0.9 ? 'slow' : '';
+  const st = time.punchT > -0.5 || paused || story?.overlay ? '' : time.scale < 0.02 ? 'stop' : time.scale < 0.9 ? 'slow' : '';
   if (st !== time.state) {
     time.state = st;
     document.body.classList.toggle('t-slow', st === 'slow');
@@ -3771,7 +3778,7 @@ function step(now, draw) {
   }
   // 아지트(지하)는 따로 그린다. 잠드는 연출은 바깥에서도 돌아야 한다
   if (hideout.active || story.overlay === 'sleep') hideout.update(dt, bench.isOpen || paused ? null : keys);
-  if (hideout.active) { audioFrame(now, dt); if (draw) renderer.render(hideout.scene, hideout.camera); $('clock').textContent = clockText(); return; }
+  if (hideout.active) { audioFrame(now, dt); if (draw) { const ex = renderer.toneMappingExposure; renderer.toneMappingExposure = 1; renderer.render(hideout.scene, hideout.camera); renderer.toneMappingExposure = ex; } $('clock').textContent = clockText(); return; }
   const gdt = dt * time.scale;
   if (onTitle()) {
     // 제목 화면: 섬 도시를 천천히 돈다

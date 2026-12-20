@@ -93,7 +93,7 @@ export function makeHideout({ sfx }) {
   box(0.9, 0.08, 0.1, dark, BENCH.x - 0.2, 1.02, BENCH.z - 0.05);                 // 올려 둔 소총
   box(0.25, 0.06, 0.06, dark, BENCH.x + 0.35, 1.02, BENCH.z - 0.05);
   for (let i = 0; i < 4; i++) box(0.035, 0.16, 0.08, mat(0x2c2f24), BENCH.x + 0.6 + i * 0.09, 1.07, BENCH.z + 0.2);   // 탄창들
-  const lampL = new THREE.PointLight(0xffd090, 9, 6, 1.7); lampL.position.set(BENCH.x - 0.6, 1.7, BENCH.z + 0.2); scene.add(lampL);
+  const lampL = new THREE.PointLight(0xffc880, 3.2, 5, 1.8); lampL.position.set(BENCH.x - 0.6, 1.7, BENCH.z + 0.2); scene.add(lampL);
   box(0.08, 0.5, 0.08, dark, BENCH.x - 0.6, 1.25, BENCH.z - 0.2); box(0.22, 0.1, 0.18, mat(0xd4c9a8, { emissive: 0xffd9a0, emissiveIntensity: 0.6 }), BENCH.x - 0.6, 1.55, BENCH.z - 0.05);
 
   // 무진의 탄 상자
@@ -121,9 +121,9 @@ export function makeHideout({ sfx }) {
   const screen = box(0.36, 0.24, 0.02, mat(0x0b1a22, { emissive: 0x2a6a8a, emissiveIntensity: 0.8 }), RADIO.x + 0.22, 0.88, RADIO.z - 0.08); screen.rotation.x = -0.25;
 
   // 천장 알전구 둘
-  scene.add(new THREE.HemisphereLight(0xa89c84, 0x2a2219, 0.6));
+  scene.add(new THREE.HemisphereLight(0x8a7a62, 0x211a12, 0.35));
   for (const x of [-2.6, 1.6]) {
-    const L = new THREE.PointLight(0xffb870, 26, 14, 1.7); L.position.set(x, H - 0.5, -0.3); L.castShadow = x > 0; scene.add(L);
+    const L = new THREE.PointLight(0xffd2a0, 16, 14, 1.7); L.position.set(x, H - 0.5, -0.3); L.castShadow = x > 0; scene.add(L);
     box(0.02, 0.4, 0.02, dark, x, H - 0.2, -0.3);
     const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.07, 10, 8), new THREE.MeshBasicMaterial({ color: 0xfff0d0 })); bulb.position.set(x, H - 0.45, -0.3); scene.add(bulb);
   }
