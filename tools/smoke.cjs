@@ -91,6 +91,53 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     await castKey('Digit5', '장풍');
     await castKey('Digit6', '재로 만들기');
 
+    // 손짓: 가짜 손 랜드마크(MediaPipe와 같은 21점)를 인식 경로에 그대로 넣는다
+    await page.evaluate(() => {
+      // pose: 'open' | 'fist' | 'index' | 'middle'. cx, cy: 손바닥 중심(카메라 영상 좌표 0~1)
+      window.__fakeHand = (pose, cx, cy) => {
+        const ext = { open: [1, 1, 1, 1], fist: [0, 0, 0, 0], index: [1, 0, 0, 0], middle: [0, 1, 0, 0] }[pose];
+        const P = new Array(21);
+        P[0] = { x: cx, y: cy + 0.1, z: 0 };
+        const xs = [-0.03, -0.01, 0.01, 0.03];
+        xs.forEach((dx, f) => {
+          const b = 5 + f * 4, x = cx + dx, y = cy;
+          P[b] = { x, y, z: 0 };
+          if (ext[f]) { P[b + 1] = { x, y: y - 0.04, z: 0 }; P[b + 2] = { x, y: y - 0.07, z: 0 }; P[b + 3] = { x, y: y - 0.1, z: 0 }; }
+          else { P[b + 1] = { x, y: y - 0.03, z: 0 }; P[b + 2] = { x, y: y - 0.01, z: 0 }; P[b + 3] = { x, y: y + 0.02, z: 0 }; }
+        });
+        P[1] = { x: cx - 0.04, y: cy + 0.07, z: 0 }; P[2] = { x: cx - 0.05, y: cy + 0.04, z: 0 };
+        P[3] = { x: cx - 0.045, y: cy + 0.02, z: 0 }; P[4] = { x: cx - 0.035, y: cy + 0.015, z: 0 };
+        return P;
+      };
+      // 웹캠처럼 33ms마다 한 장씩. 헤드리스 화면은 느리게 그려지므로 실제 시계 대신 가상 시계로 넣는다
+      window.__feed = async (steps) => {
+        let now = performance.now();
+        for (const [pose, dur, x0, y0, x1, y1] of steps) {
+          for (let t = 0; t <= dur; t += 33, now += 33) {
+            const u = Math.min(1, t / dur);
+            const lm = __fakeHand(pose, x0 + (x1 - x0) * u, y0 + (y1 - y0) * u);
+            __game.updateMode(now, __game.processHands({ landmarks: [lm], worldLandmarks: [lm], handedness: [[{ categoryName: 'Left' }]] }, now));
+            await new Promise(r => setTimeout(r, 0));
+          }
+        }
+      };
+    });
+    const handCast = async (label, steps) => {
+      await fresh();
+      const d = await aim();
+      const before = await page.evaluate(() => ({ n: __game.pieces.length, b: __game.broken.size }));
+      await page.evaluate(s => __feed(s), steps);
+      const mode = await page.evaluate(() => __game.mode);
+      await page.waitForFunction(b => __game.pieces.length !== b.n || __game.broken.size !== b.b, before, { timeout: 15000 }).catch(() => {});
+      const after = await page.evaluate(() => ({ n: __game.pieces.length, b: __game.broken.size }));
+      // 손을 내려 이동 모드로 돌아가게 한다
+      await page.evaluate(() => new Promise(r => setTimeout(() => { __game.updateMode(performance.now() + 1000, 0); r(); }, 400)));
+      check(label, after.n !== before.n || after.b !== before.b, `대상 거리 ${d == null ? '없음' : d.toFixed(1) + 'm'}, 모드 ${mode}, 조각 ${before.n}→${after.n}, 부서짐 ${before.b}→${after.b}`);
+    };
+    await handCast('손짓: 검지로 긋기 → 자르기', [['open', 700, 0.5, 0.5, 0.5, 0.5], ['index', 250, 0.5, 0.5, 0.5, 0.5], ['index', 700, 0.38, 0.52, 0.62, 0.48], ['fist', 200, 0.62, 0.48, 0.62, 0.48]]);
+    await handCast('손짓: 주먹 모았다 펴기 → 폭발', [['open', 700, 0.5, 0.5, 0.5, 0.5], ['fist', 1200, 0.5, 0.5, 0.5, 0.5], ['open', 300, 0.5, 0.5, 0.5, 0.5]]);
+    await handCast('손짓: 편 손 쥐기 → 구기기', [['open', 900, 0.5, 0.5, 0.5, 0.5], ['fist', 600, 0.5, 0.5, 0.5, 0.5]]);
+
     // 몇 초 더 돌려서 물리가 터지지 않는지 본다
     const fps = await page.evaluate(() => new Promise(res => { let n = 0; const s = performance.now(); const f = () => { n++; if (performance.now() - s < 3000) requestAnimationFrame(f); else res(n / 3); }; requestAnimationFrame(f); }));
     const st = await page.evaluate(() => ({ n: __game.pieces.length, nan: __game.pieces.some(p => p.mesh && !Number.isFinite(p.mesh.position.y)) }));
