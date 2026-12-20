@@ -1414,6 +1414,12 @@ function extendPath(car) {
   const lane = laneOf(car.h), pin = lane[lane.length - 1], d1 = dirAt(lane[lane.length - 2], pin);
   const all = plan.nodes[car.h.to].out.map(i => plan.half[i]);
   const opts = all.length > 1 ? all.filter(h => h.i !== (car.h.i ^ 1)) : all;
+  // 출동 트럭: 갈림길마다 목표에 가까워지는 길을 고른다(가끔 다른 길로 빠져 막다른 곳을 벗어난다)
+  if (car.goal && carRand() > 0.12) {
+    const g = car.goal(), far = h => { const p = laneOf(h); return p[p.length - 1].distanceTo(g); };
+    opts.sort((a, b) => far(a) - far(b));
+    opts.length = 1;
+  }
   const w = opts.map(h => { const p = laneOf(h); return dirAt(p[0], p[1]).dot(d1) > 0.8 ? 2.2 : 1; });                      // 직진을 조금 더 자주
   let pick = carRand() * w.reduce((a, b) => a + b, 0), h2 = opts[0];
   for (let k = 0; k < opts.length; k++) { pick -= w[k]; if (pick <= 0) { h2 = opts[k]; break; } }
@@ -1475,7 +1481,9 @@ function updateCars(dt) {
   if (dt <= 0) return;
   for (let n = cars.length - 1; n >= 0; n--) {
     const car = cars[n], P = car.P;
-    if (car.dead || !pieces.includes(P) || P.dynamic) { cars.splice(n, 1); continue; }
+    if (car.dead || !pieces.includes(P) || P.dynamic) { if (car.drop && !car.parked && pieces.includes(P)) unload(car); cars.splice(n, 1); continue; }
+    if (car.parked) continue;
+    if (car.drop && arrive(car, dt)) continue;
     while (car.pts.length - car.k < 6) extendPath(car);
     const p = pathPoint(car, 0), ahead = pathPoint(car, 2.5);
     const fwd = ahead.clone().sub(p).setY(0);
@@ -2637,7 +2645,7 @@ function rebuild() {
   for (let k = 0; k < 6 && fx.length; k++) for (let i = fx.length - 1; i >= 0; i--) if (!fx[i](1e3)) fx.splice(i, 1);
   fx.length = 0; pending.clear(); gone.clear();
   for (const C of cracks) { for (const m of C.meshes) { scene.remove(m); m.geometry.dispose(); } world.removeRigidBody(C.lip); }
-  cracks.length = 0;
+  cracks.length = 0; clearRubble();
   for (const P of pieces.slice()) if (P.id >= vehicleId || P.dynamic || P.busy) removePiece(P);
   for (const L of lamps) if (L.P) {
     L.P = null; L.collider = lampCollider(L); lampByCollider.set(L.collider.handle, L);
@@ -2855,7 +2863,7 @@ function roadPoint(minD, maxD) {
     const h = plan.half[Math.floor(Math.random() * plan.half.length)], lane = laneOf(h);
     const i = Math.floor(Math.random() * (lane.length - 1)), p = lane[i];
     const d = Math.hypot(p.x - me.x, p.z - me.z);
-    if (d > minD && d < maxD && onIsland(p.x, p.z)) return { p: p.clone(), dir: lane[i + 1].clone().sub(p).setY(0).normalize() };
+    if (d > minD && d < maxD && onIsland(p.x, p.z)) return { p: p.clone(), dir: lane[i + 1].clone().sub(p).setY(0).normalize(), h, i };
   }
   return null;
 }
@@ -2868,24 +2876,48 @@ function parkTruck(p, dir, black) {
   return P;
 }
 function dispatch(n, kind) {
-  if (enemies.alive() > 14) return;
-  // 트럭이 눈앞에서 갑자기 생기지 않게: 등 뒤이거나 건물에 가려 안 보이는 길을 고른다
+  if (enemies.alive() + cars.reduce((a, c) => a + (c.drop ? c.drop.n : 0), 0) > 14) return;
+  // 트럭은 멀리, 보이지 않는 길에서 출발해 길을 따라 달려온다
   let r = null;
   const eye0 = camera.position, fwd = new V3(-Math.sin(baseYaw), 0, -Math.cos(baseYaw));
   for (let k = 0; k < 24 && !r; k++) {
-    const c = roadPoint(70, 150); if (!c) continue;
+    const c = roadPoint(90, 170); if (!c) continue;
     const to = c.p.clone().setY(surfaceY(c.p.x, c.p.z) + 1.5).sub(eye0), L = to.length(); to.divideScalar(L);
     if (k > 20 || fwd.dot(to) < 0.2 || !rayFree(eye0.clone(), to, L - 2)) r = c;
   }
   if (!r) return;
-  parkTruck(r.p, r.dir);
-  const t = player.body.translation(), goal = new V3(t.x, t.y - 0.85, t.z);
-  for (let i = 0; i < n; i++) {
-    const side = new V3(-r.dir.z, 0, r.dir.x).multiplyScalar(2.2 + Math.random() * 2), q = r.p.clone().add(side).addScaledVector(r.dir, (i - n / 2) * 1.4);
-    const y = surfaceY(q.x, q.z);
-    enemies.spawn(kind, q.setY(y), { goal: goal.clone().add(new V3((Math.random() - 0.5) * 20, 0, (Math.random() - 0.5) * 20)) });
+  const black = kind === 'agent', lane = laneOf(r.h);
+  const rot = new THREE.Quaternion(), y = carPose(r.p, r.dir, rot);
+  const P = createPiece({ parts: TRUCK.parts, off: TRUCK.c.clone(), cuts: [], mats: [black ? vanPaint : truckPaint, carGlass, carTire, carCut, carHead, carTail], cutIdx: 3, kind: 'car',
+    pos: r.p.clone().setY(y).add(TRUCK.c.clone().applyQuaternion(rot)), rot, kinematic: true, breakForce: 900 });
+  P.loot = crateDrop(Math.random); P.lootName = black ? '검은 승합차 짐칸' : '군용 트럭 짐칸';
+  const car = { P, c: TRUCK.c.clone(), pts: lane.slice(r.i), k: 0, u: 0, h: r.h, dir: r.dir.clone(),
+    speed: 0, cruise: 12, vel: new V3(), pos: r.p.clone(), free: Infinity, blocked: 0, tick: 0, dead: false,
+    goal: () => { const t = player.body.translation(); return new V3(t.x, 0, t.z); }, drop: { n, kind, t: 0, stuck: 0 } };
+  P.car = car;
+  cars.push(car);
+  toast(black ? '검은 승합차가 이쪽으로 온다' : '군 트럭이 출동했다');
+}
+// 가까이 오면 서서 병력을 내린다. 오래 막히거나 너무 오래 걸리면 그 자리에서 내린다
+function arrive(car, dt) {
+  const d = car.drop, t = player.body.translation();
+  d.t += dt; d.stuck = car.speed < 0.5 ? d.stuck + dt : 0;
+  const near = Math.hypot(car.pos.x - t.x, car.pos.z - t.z) < 42;
+  if (!d.stop && (near || d.stuck > 6 || d.t > 50)) { d.stop = true; car.cruise = 0; }
+  if (!d.stop || car.speed > 0.15) return false;
+  unload(car);
+  return true;
+}
+function unload(car) {
+  const d = car.drop, t = player.body.translation();
+  car.parked = true; car.speed = 0; car.vel.set(0, 0, 0);
+  const fwd = new V3(1, 0, 0).applyQuaternion(car.P.mesh.quaternion).setY(0).normalize(), side = rightOf(fwd);
+  const goal = new V3(t.x, t.y - 0.85, t.z);
+  for (let i = 0; i < d.n; i++) {
+    const q = car.pos.clone().addScaledVector(side, (i % 2 ? -1 : 1) * (2.4 + Math.random() * 1.5)).addScaledVector(fwd, -3 - Math.floor(i / 2) * 1.3);
+    enemies.spawn(d.kind, q.setY(surfaceY(q.x, q.z)), { goal: goal.clone().add(new V3((Math.random() - 0.5) * 20, 0, (Math.random() - 0.5) * 20)) });
   }
-  toast(kind === 'agent' ? '검은 정장의 무리가 들어왔다' : '군 병력이 출동했다');
+  sfx.impact?.(car.pos.clone(), 0.2);
 }
 function heatTick() {
   if (PEACE || net.on || wave >= WAVES.length || broken.size < WAVES[wave] || player.dead || opening.active || onTitle() || story.overlay || (story.on && story.day < 2)) return;
@@ -2935,7 +2967,63 @@ function goneIds() {
   }
   return out;
 }
-function clearIds(ids) { for (const id of ids) { const P = byId.get(id); if (P) removePiece(P, true); } }
+function clearIds(ids) {
+  for (const id of ids) { const P = byId.get(id); if (!P) continue; if (P.kind === 'bld' && P.foot > 12) rubbleAt(P); removePiece(P, true); }
+}
+// 군이 밤새 헐어 낸 자리: 낮은 잔해 더미와 공사 펜스. 그 위로 걸어 다닐 수 있다
+const rubbleGroup = new THREE.Group(); scene.add(rubbleGroup);
+const rubbleMats = [new THREE.MeshStandardMaterial({ color: 0x8a8781, roughness: 0.95 }), new THREE.MeshStandardMaterial({ color: 0x6d6a64, roughness: 0.95 })];
+const fenceMat = new THREE.MeshStandardMaterial({ color: 0xd9d4c4, roughness: 0.8 }), fenceStripe = new THREE.MeshStandardMaterial({ color: 0x2f6b3a, roughness: 0.8 });
+const rubbleBox = new THREE.BoxGeometry(1, 1, 1), rubbleBodies = [];
+function rubbleAt(P) {
+  const g = P.mesh.geometry; if (!g.boundingBox) g.computeBoundingBox();
+  const bb = g.boundingBox, q = P.mesh.quaternion, o = P.mesh.position, rnd = mulberry32(P.id * 7 + 3);
+  const sx = bb.max.x - bb.min.x, sz = bb.max.z - bb.min.z, cx = (bb.max.x + bb.min.x) / 2, cz = (bb.max.z + bb.min.z) / 2;
+  const at = (lx, lz) => new V3(lx, 0, lz).applyQuaternion(q).add(o);
+  const n = Math.min(90, Math.round(sx * sz / 6) + 8);
+  for (const k of [0, 1]) {
+    const im = new THREE.InstancedMesh(rubbleBox, rubbleMats[k], n);
+    const m = new THREE.Matrix4(), e = new THREE.Euler(), s3 = new V3(), rq = new THREE.Quaternion();
+    for (let i = 0; i < n; i++) {
+      const lx = cx + (rnd() - 0.5) * sx * 0.9, lz = cz + (rnd() - 0.5) * sz * 0.9, w = at(lx, lz);
+      // 가운데가 조금 높은 더미
+      const mid = 1 - Math.max(Math.abs(lx - cx) / (sx / 2), Math.abs(lz - cz) / (sz / 2));
+      s3.set(0.6 + rnd() * 2.2, 0.25 + rnd() * (0.4 + mid * 0.9), 0.6 + rnd() * 2.2);
+      rq.setFromEuler(e.set((rnd() - 0.5) * 0.5, rnd() * Math.PI, (rnd() - 0.5) * 0.5));
+      m.compose(w.setY(groundH(w.x, w.z) + s3.y * 0.3), rq, s3);
+      im.setMatrixAt(i, m);
+    }
+    im.castShadow = im.receiveShadow = true;
+    rubbleGroup.add(im);
+  }
+  // 펜스: 테두리를 1m 밖으로 두르고, 길 쪽 한 칸은 비워 둔다
+  const gapSide = Math.floor(rnd() * 4);
+  for (let side = 0; side < 4; side++) {
+    const along = side % 2 ? sz + 2 : sx + 2, segs = Math.max(1, Math.round(along / 2.4));
+    for (let i = 0; i < segs; i++) {
+      if (side === gapSide && Math.abs(i - segs / 2) < 1) continue;
+      const t = (i + 0.5) / segs - 0.5;
+      const lx = side === 0 ? cx + t * (sx + 2) : side === 1 ? cx + sx / 2 + 1 : side === 2 ? cx - t * (sx + 2) : cx - sx / 2 - 1;
+      const lz = side === 0 ? cz - sz / 2 - 1 : side === 1 ? cz + t * (sz + 2) : side === 2 ? cz + sz / 2 + 1 : cz - t * (sz + 2);
+      const w = at(lx, lz), y = groundH(w.x, w.z);
+      const panel = new THREE.Mesh(rubbleBox, i % 2 ? fenceMat : fenceStripe);
+      panel.scale.set(along / segs - 0.05, 2, 0.06);
+      panel.position.set(w.x, y + 1, w.z);
+      panel.quaternion.copy(q).multiply(new THREE.Quaternion().setFromAxisAngle(UP, side % 2 ? Math.PI / 2 : 0));
+      panel.castShadow = panel.receiveShadow = true;
+      rubbleGroup.add(panel);
+    }
+  }
+  // 발밑: 잔해 위를 걷도록 낮은 판 하나
+  const c = at(cx, cz), body = world.createRigidBody(RAPIER.RigidBodyDesc.fixed().setTranslation(c.x, groundH(c.x, c.z) + 0.2, c.z).setRotation({ x: q.x, y: q.y, z: q.z, w: q.w }));
+  world.createCollider(RAPIER.ColliderDesc.cuboid(sx * 0.45, 0.2, sz * 0.45).setCollisionGroups(GR.body), body);
+  rubbleBodies.push(body);
+}
+function clearRubble() {
+  for (const ch of rubbleGroup.children.slice()) { rubbleGroup.remove(ch); if (ch.isInstancedMesh) ch.dispose(); }
+  for (const b of rubbleBodies) world.removeRigidBody(b);
+  rubbleBodies.length = 0;
+}
 function buildingsInfo() {
   const out = [], b = new THREE.Box3();
   for (const P of pieces) {

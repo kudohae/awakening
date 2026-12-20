@@ -219,8 +219,13 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     // 적: 출동, 사격 주고받기, 마법, 뒤지기
     {
       await fresh();
-      const d1 = await page.evaluate(() => { const g = __game; g.dispatch(3, 'soldier'); return { n: g.enemies.list.length, truck: g.pieces.some(p => p.loot) }; });
-      check('적: 군 출동(트럭 + 병력)', d1.n === 3 && d1.truck, JSON.stringify(d1));
+      const d0 = await page.evaluate(() => { const g = __game; g.dispatch(3, 'soldier'); const c = g.cars.find(c => c.drop); return c ? { x: c.pos.x, z: c.pos.z } : null; });
+      // 소프트웨어 렌더링은 느리다: 트럭이 길을 따라 움직이는 것만 보고, 도착은 시간을 넘겨 당긴다
+      await page.waitForFunction(([x, z]) => { const c = __game.cars.find(c => c.drop); return c && Math.hypot(c.pos.x - x, c.pos.z - z) > 10; }, [d0?.x ?? 0, d0?.z ?? 0], { timeout: 40000 }).catch(() => {});
+      await page.evaluate(() => { const c = __game.cars.find(c => c.drop); if (c) c.drop.t = 99; });
+      await page.waitForFunction(() => __game.enemies.list.length >= 3, null, { timeout: 20000 }).catch(() => {});
+      const d1 = await page.evaluate(([x, z]) => { const g = __game, c = g.pieces.find(p => p.loot); return { n: g.enemies.list.length, truck: !!c, moved: c ? Math.round(Math.hypot(c.mesh.position.x - x, c.mesh.position.z - z)) : -1 }; }, d0 ? [d0.x, d0.z] : [0, 0]);
+      check('적: 군 출동(트럭이 달려와 병력을 내림)', d0 && d1.n === 3 && d1.truck && d1.moved > 10, JSON.stringify(d1));
       // 눈앞 9m에 군인을 세우고 쏜다
       const put = (dist, kind = 'soldier', state) => page.evaluate(([dist, kind, state]) => {
         const g = __game; g.enemies.clear();
