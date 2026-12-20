@@ -12,7 +12,7 @@ import { makeHandLog } from './handlog.js';
 import { makeGunplay } from './gunplay.js?v=4';
 import { makeWorkbench } from './workbench.js?v=2';
 import { makeEnemies } from './enemies.js?v=2';
-import { makeStory } from './story.js?v=5';
+import { makeStory } from './story.js?v=6';
 import { ATTACH, enemyDrop, crateDrop } from './gun.js';
 import { makeHands, classify, handScreen, toNdc, FIST, OPEN, INDEX, THUMB, MIDDLE, HORN, POSE_NAMES, CHARGE_MIN, CHARGE_FULL } from './gesture.js?v=2';
 import RAPIER from 'https://cdn.jsdelivr.net/npm/@dimforge/rapier3d-compat@0.14.0/rapier.es.js';
@@ -443,7 +443,8 @@ const camera = new THREE.PerspectiveCamera(70, innerWidth / innerHeight, 0.1, 25
 camera.rotation.order = 'YXZ';
 let baseYaw = 0, basePitch = 0.08;
 
-scene.add(new THREE.HemisphereLight(0xe4ecf5, 0x3b352f, 1.1));
+const hemi = new THREE.HemisphereLight(0xe4ecf5, 0x3b352f, 1.1);
+scene.add(hemi);
 const sun = new THREE.DirectionalLight(0xffe0bb, 2.4);
 sun.position.set(-220, 320, 140);
 sun.castShadow = true;
@@ -452,6 +453,22 @@ Object.assign(sun.shadow.camera, { left: -360, right: 360, top: 360, bottom: -36
 sun.shadow.bias = -0.0004;
 sun.shadow.normalBias = 0.4;
 scene.add(sun);
+
+// 하늘과 빛의 분위기: 자유 모드는 섬마다(시드), 이야기 모드는 날마다 다르다
+const MOODS = {
+  day: { sky: 0xa9bccb, fog: [180, 820], hemi: [0xe4ecf5, 0x3b352f, 1.1], sun: [0xffe0bb, 2.4], pos: [-220, 320, 140], exp: 1.05 },
+  morning: { sky: 0xc3ccd4, fog: [140, 700], hemi: [0xdfe8f0, 0x3b352f, 1.0], sun: [0xffcf9a, 2.1], pos: [300, 150, -140], exp: 1.05 },
+  overcast: { sky: 0x8e979f, fog: [110, 560], hemi: [0xc9d0d6, 0x3a3836, 1.35], sun: [0xdfe4ea, 0.7], pos: [-120, 400, 60], exp: 1.0 },
+  dusk: { sky: 0xcf8f6a, fog: [150, 740], hemi: [0xf0c2a4, 0x2e2530, 0.8], sun: [0xff9450, 2.7], pos: [-380, 85, 140], exp: 1.0 },
+};
+function setMood(name) {
+  const m = MOODS[name] || MOODS.day;
+  sky.set(m.sky); scene.fog.color.set(m.sky); scene.fog.near = m.fog[0]; scene.fog.far = m.fog[1];
+  hemi.color.set(m.hemi[0]); hemi.groundColor.set(m.hemi[1]); hemi.intensity = m.hemi[2];
+  sun.color.set(m.sun[0]); sun.intensity = m.sun[1]; sun.position.set(...m.pos);
+  renderer.toneMappingExposure = m.exp;
+}
+setMood(qs.get('mood') || ['day', 'day', 'morning', 'overcast', 'dusk'][seed % 5]);
 
 const kit = await loadKit(renderer, mulberry32(seed + 5));
 
@@ -2914,7 +2931,7 @@ var story = makeStory({ plan, scene, sfx, toast, enemies, gp, bench,
   resetWorld: () => { if (!net.on) rebuild(); enemies.clear(); wave = 0; },
   surfaceY, nearRoad, buildings: buildingsInfo, parkTruck,
   broken: () => broken.size, heal: () => { player.hp = 100; },
-  lock: () => lockMouse(), unlock: () => document.exitPointerLock?.(), onEnd: () => toMenu() });
+  lock: () => lockMouse(), unlock: () => document.exitPointerLock?.(), onEnd: () => toMenu(), mood: setMood });
 // 제목 화면의 갈래: 이야기(저장된 날부터) 또는 자유(오프닝 없이 섬 전체, 작업대는 어디서나)
 let playMode = qs.has('free') ? 'free' : 'story', newGame = false;
 function showModes() {

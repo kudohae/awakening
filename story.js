@@ -211,6 +211,7 @@ export function makeStory(ctx) {
     clearMarks();
     ctx.gp.reset(S.kit ? { save: S.kit } : { story: true });
     ctx.enemies.tune.acc = S.evidence > 0 && !bloody() ? 0.5 : 1;
+    ctx.mood?.([, 'overcast', 'morning', 'day', 'overcast', 'day', 'dusk'][S.day] || 'day');
     const D = DAYS[S.day], s0 = D.start();
     run = { steps: [], i: 0, broken0: 0, beam: null, item: null };
     if (S.day >= 2) manhole(sites.hide);
