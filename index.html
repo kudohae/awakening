@@ -54,6 +54,7 @@ body.t-stop #timechip{background:#e9efff;color:#1d2340}
 #camBox{position:relative;width:244px;height:183px;border-radius:6px;overflow:hidden;background:#05080b}
 #camBox video,#camBox canvas{position:absolute;inset:0;width:100%;height:100%}
 #camBox video{transform:scaleX(-1);opacity:.55;object-fit:cover}
+#gunInfo{position:fixed;left:50%;bottom:14px;transform:translateX(-50%);font-size:13px;letter-spacing:.02em;color:#e8e2d6;text-shadow:0 1px 2px #000;white-space:nowrap;pointer-events:none}
 #handInfo,#headInfo,#visStats{font-size:12px;color:var(--dim);margin-top:6px}
 #cross{position:fixed;left:50%;top:50%;width:12px;height:12px;margin:-6px 0 0 -6px;border:2px solid rgba(255,255,255,.75);border-radius:50%;pointer-events:none}
 body.magic #cross{display:none}
@@ -171,12 +172,17 @@ body.multi #newCity,body.multi #multi,body.multi #newCity2,body.multi #retry2{di
   <div><span>🖕 들이대기</span><span>재</span></div>
   <h4>두 손</h4>
   <div><span>✋✋ 두 손 들기</span><span>이동(마우스 시점)</span></div>
+  <h4>총(손을 내렸을 때)</h4>
+  <div><span>좌클릭 · 우클릭</span><span>쏘기 · 조준</span></div>
+  <div><span><kbd>R</kbd> · <kbd>T</kbd></span><span>탄창 빼기 · 넣기</span></div>
+  <div><span><kbd>V</kbd> · <kbd>B</kbd></span><span>장전 · 조정간</span></div>
   <div class="k"><kbd>`</kbd> 화면 정리 · <kbd>Esc</kbd> 메뉴</div>
 </div>
 <div id="feed" class="hud"><ol id="logList"></ol></div>
 <div id="cam" class="hud"><div id="camBox"><video id="video" playsinline muted></video><canvas id="camOverlay" width="320" height="240"></canvas></div><div id="handInfo">웹캠 꺼짐</div><div id="visStats"></div><div id="headInfo"></div></div>
 <div id="bus" class="hud"></div>
 <div id="toast"></div>
+<div id="gunInfo" class="hud"></div>
 
 <div id="start" class="screen on">
   <div class="col">
@@ -230,7 +236,8 @@ body.multi #newCity,body.multi #multi,body.multi #newCity2,body.multi #retry2{di
         </div>
       </div>
     </div>
-    <div class="keys"><kbd>WASD</kbd> 걷기 · <kbd>Shift</kbd> 뛰기 · <kbd>Space</kbd> 점프 · 버스: 정거장에서 기다렸다 앞문으로 타고, 내릴 땐 <kbd>E</kbd> 하차벨 · <kbd>`</kbd> 화면 정리 · <kbd>V</kbd> 웹캠 화면 ·
+    <div class="keys"><kbd>WASD</kbd> 걷기 · <kbd>Shift</kbd> 뛰기 · <kbd>Space</kbd> 점프 · 버스: 정거장에서 기다렸다 앞문으로 타고, 내릴 땐 <kbd>E</kbd> 하차벨 · <kbd>`</kbd> 화면 정리 · <kbd>F9</kbd> 웹캠 화면 ·<br>
+      총(손을 내렸을 때): 좌클릭 쏘기 · 우클릭 조준 · <kbd>R</kbd> 탄창 빼기 · <kbd>T</kbd> 탄창 넣기 · <kbd>V</kbd> 장전 · <kbd>B</kbd> 조정간 ·
       웹캠 없이 시험: <kbd>1</kbd>~<kbd>6</kbd> 마법</div>
     <button class="btn primary close" id="howtoClose">알겠다</button>
   </div>
@@ -259,6 +266,6 @@ body.multi #newCity,body.multi #multi,body.multi #newCity2,body.multi #retry2{di
     </div>
   </div>
 </div>
-<script type="module" src="main.js?v=17"></script>
+<script type="module" src="main.js?v=18"></script>
 </body>
 </html>

@@ -138,6 +138,34 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     await handCast('손짓: 주먹 모았다 펴기 → 폭발', [['open', 700, 0.5, 0.5, 0.5, 0.5], ['fist', 1200, 0.5, 0.5, 0.5, 0.5], ['open', 300, 0.5, 0.5, 0.5, 0.5]]);
     await handCast('손짓: 편 손 쥐기 → 구기기', [['open', 900, 0.5, 0.5, 0.5, 0.5], ['fist', 600, 0.5, 0.5, 0.5, 0.5]]);
 
+    // 총: 키보드와 같은 길로 조작해서 탄창, 약실, 탄이 게임 안에서 맞게 도는지 본다
+    {
+      await fresh();
+      const d = await aim();
+      const G = () => page.evaluate(() => { const g = __game.gp, s = g.gun.state; return { ready: __game.gunReady(), mag: s.mag ? s.mag.rounds : null, ch: s.chambered, fired: g.stats.fired, hits: g.stats.hits, spare: g.kit.mags.map(m => m.rounds), clock: g.clock, busy: s.busy, hud: document.getElementById('gunInfo').textContent }; });
+      const idle = () => page.waitForFunction(() => __game.gp.clock >= __game.gp.gun.state.busy, null, { timeout: 30000 });
+      let g = await G();
+      check('총: 손을 내리면 든다', g.ready && g.hud.includes('소총'), g.hud);
+      await page.evaluate(() => { __game.gp.press(); __game.gp.release(); });
+      await sleep(300);
+      g = await G();
+      check('총: 장전 전엔 안 나간다', g.fired === 0 && !g.ch, `쏜 수 ${g.fired}, 약실 ${g.ch}`);
+      await page.keyboard.press('KeyV'); await idle();
+      g = await G();
+      check('총: V로 장전', g.ch && g.mag === 29, `약실 ${g.ch}, 탄창 ${g.mag}`);
+      await page.evaluate(() => { __game.gp.press(); __game.gp.release(); });
+      await page.waitForFunction(() => __game.gp.stats.hits > 0, null, { timeout: 20000 }).catch(() => {});
+      g = await G();
+      const last = await page.evaluate(() => { const l = __game.gp.stats.last; return l && { dist: l.dist, P: !!l.P }; });
+      check('총: 쏜 탄이 건물에 맞는다', g.fired === 1 && g.hits === 1 && g.mag === 28, `대상 거리 ${d == null ? '없음' : d.toFixed(1) + 'm'}, 맞은 거리 ${last ? last.dist.toFixed(1) + 'm' : '-'}${last && last.P ? '(조각)' : ''}, 탄창 ${g.mag}`);
+      await page.keyboard.press('KeyR'); await idle();
+      g = await G();
+      check('총: R로 탄창 빼면 주머니에(남은 탄 그대로)', g.mag === null && g.ch && g.spare.includes(28) && g.spare.length === 4, `예비 ${g.spare.join(',')}`);
+      await page.keyboard.press('KeyT'); await idle();
+      g = await G();
+      check('총: T로 가장 많이 찬 탄창 넣기', g.mag === 30 && g.spare.length === 3, `탄창 ${g.mag}, 예비 ${g.spare.join(',')} · ${g.hud}`);
+    }
+
     // 몇 초 더 돌려서 물리가 터지지 않는지 본다
     const fps = await page.evaluate(() => new Promise(res => { let n = 0; const s = performance.now(); const f = () => { n++; if (performance.now() - s < 3000) requestAnimationFrame(f); else res(n / 3); }; requestAnimationFrame(f); }));
     const st = await page.evaluate(() => ({ n: __game.pieces.length, nan: __game.pieces.some(p => p.mesh && !Number.isFinite(p.mesh.position.y)) }));
@@ -160,7 +188,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
       if (ready) {
         await cam.click('#enter');
         await cam.evaluate(() => __game.opening.finish());
-        await cam.keyboard.press('KeyV');
+        await cam.keyboard.press('F9');
         await sleep(6000);
         const t = await cam.evaluate(() => document.getElementById('visStats').textContent);
         const n = +(/인식 (\d+)\/s/.exec(t)?.[1] || 0);

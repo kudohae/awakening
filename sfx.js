@@ -437,3 +437,60 @@ export function drone(on) {
     d.g.gain.cancelScheduledValues(t); d.g.gain.setTargetAtTime(0.0001, t, 0.03); d.os.forEach(s => s.stop(t + 0.3));
   }
 }
+
+// ---------- 총 ----------
+// 사격: 짧은 파열음(crack) + 몸통 울림(thump) + 기계음 + 바깥으로 퍼지는 꼬리
+export function shot(indoor = false) {
+  if (!ok()) return;
+  const t = ctx.currentTime, o = out(0, 1, t);
+  noise(t, { type: 'highpass', f0: 2600, q: 0.6, g: 1.2, a: 0.001, d: 0.035, out: o });
+  noise(t, { type: 'lowpass', f0: 2400, f1: 140, g: 1.3, a: 0.002, d: 0.22, out: o, brown: true });
+  tone(t, { f0: 150, f1: 48, g: 1, a: 0.002, d: 0.16, out: o });
+  noise(t + 0.012, { type: 'bandpass', f0: rnd(2600, 3400), q: 4, g: 0.16, d: 0.02, out: o });
+  noise(t + 0.03, { type: 'lowpass', f0: indoor ? 1400 : 900, f1: 90, g: indoor ? 0.5 : 0.32, a: 0.04, d: indoor ? 0.7 : 1.4, out: o, brown: true });
+}
+// 빈 약실에서 공이만 떨어지는 소리
+export function dry() {
+  if (!ok()) return;
+  const t = ctx.currentTime, o = out(0.15, 0.6, t);
+  noise(t, { type: 'bandpass', f0: 3200, q: 5, g: 0.35, d: 0.012, out: o });
+  tone(t, { f0: 1900, g: 0.05, d: 0.03, out: o });
+}
+function clack(t, o, f, g, d = 0.03) {
+  noise(t, { type: 'bandpass', f0: f, q: 3.5, g, d, out: o });
+  tone(t, { f0: f * 0.42, g: g * 0.25, d: d * 1.5, out: o });
+}
+export function magOut() {
+  if (!ok()) return;
+  const t = ctx.currentTime, o = out(0.2, 0.7, t);
+  clack(t, o, 2400, 0.3);
+  noise(t + 0.05, { type: 'bandpass', f0: 900, q: 1.5, g: 0.12, d: 0.12, out: o });
+}
+export function magIn() {
+  if (!ok()) return;
+  const t = ctx.currentTime, o = out(0.2, 0.7, t);
+  noise(t, { type: 'bandpass', f0: 1100, q: 1.5, g: 0.1, d: 0.15, out: o });
+  clack(t + 0.62, o, 1900, 0.55, 0.04);
+}
+export function charge() {
+  if (!ok()) return;
+  const t = ctx.currentTime, o = out(0.1, 0.75, t);
+  clack(t, o, 1500, 0.3, 0.06);
+  noise(t + 0.02, { type: 'bandpass', f0: 2200, q: 2, g: 0.12, d: 0.12, out: o });
+  clack(t + 0.24, o, 2700, 0.6, 0.035);
+  tone(t + 0.24, { f0: 420, f1: 300, g: 0.08, d: 0.1, out: o });
+}
+export function selector() {
+  if (!ok()) return;
+  const t = ctx.currentTime, o = out(0.1, 0.5, t);
+  clack(t, o, 3600, 0.25, 0.015);
+}
+// 탄이 벽, 땅, 차에 맞는 소리
+export function hit(pos, metal = false) {
+  if (!ok()) return;
+  const t = ctx.currentTime, p = place(pos, 18);
+  if (p.g < 0.04) return;
+  const o = out(p.pan, p.g * 0.8, t);
+  if (metal) { tone(t, { f0: rnd(1800, 2600), g: 0.12, d: 0.2, out: o }); clack(t, o, 3000, 0.3, 0.02); }
+  else { noise(t, { type: 'bandpass', f0: rnd(900, 1500), q: 1.2, g: 0.35, d: 0.05, out: o }); grains(t + 0.01, o, 4, 0.12, 1500, 4000, 0.15); }
+}

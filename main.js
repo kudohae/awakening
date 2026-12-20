@@ -3,12 +3,13 @@
 import * as THREE from 'three';
 import { ConvexHull } from 'three/addons/math/ConvexHull.js';
 import { loadKit, facadeMaterial, STYLES } from './kit.js';
-import * as sfx from './sfx.js?v=3';
+import * as sfx from './sfx.js?v=4';
 import { makeOpening } from './opening.js?v=4';
 import { makeCity, CELL, CURB, polyLen, pointAt, slicePoly, offsetPoly, inside } from './city.js';
 import { planBuses, DOOR_AHEAD } from './buses.js?v=3';
 import { makeNet, randomCode, CODE_RE } from './net.js?v=5';
 import { makeHandLog } from './handlog.js';
+import { makeGunplay } from './gunplay.js?v=1';
 import { makeHands, classify, handScreen, toNdc, FIST, OPEN, INDEX, THUMB, MIDDLE, POSE_NAMES, CHARGE_MIN, CHARGE_FULL } from './gesture.js';
 import RAPIER from 'https://cdn.jsdelivr.net/npm/@dimforge/rapier3d-compat@0.14.0/rapier.es.js';
 
@@ -2572,6 +2573,7 @@ function rebuild() {
 }
 function restart() {
   if (net.on) standUp(); else { rebuild(); toast('다시 시작'); }
+  gp.reset();
   if (paused) setPaused(false);
   lockMouse();
 }
@@ -2615,7 +2617,8 @@ addEventListener('keydown', e => {
   if (LEFT_MAGIC && e.code === 'KeyL') toast('왼손과 오른손을 ' + (handsCtl.swap() ? '바꿔서 봄' : '원래대로 봄'));
   if (e.code === 'KeyE') ringBell();
   if (TEST_KEYS[e.code]) cast(TEST_KEYS[e.code], { at: { x: 0, y: 0 } });
-  if (e.code === 'KeyV') $('cam').classList.toggle('on');
+  if (e.code === 'F9') { e.preventDefault(); $('cam').classList.toggle('on'); }
+  if (gunReady() && gp.key(e.code)) return;
   if (e.code === 'F8') {   // 손 인식 녹화(랜드마크만). 끝내면 JSON 파일로 내려받는다
     e.preventDefault();
     if (!vision.ready) toast('웹캠을 켜야 녹화할 수 있다');
@@ -2634,7 +2637,14 @@ function lockMouse() {
   if (player.dead || document.pointerLockElement === canvas || onTitle() || paused) return;
   try { const p = canvas.requestPointerLock?.(); p?.catch?.(() => {}); } catch { /* 브라우저가 거절하면 다음 클릭 때 다시 */ }
 }
-canvas.addEventListener('mousedown', lockMouse);
+canvas.addEventListener('mousedown', e => {
+  if (document.pointerLockElement !== canvas) { lockMouse(); return; }
+  if (!gunReady()) return;
+  if (e.button === 0) gp.press();
+  if (e.button === 2) gp.aim(true);
+});
+addEventListener('mouseup', e => { if (e.button === 0) gp.release(); if (e.button === 2) gp.aim(false); });
+canvas.addEventListener('contextmenu', e => e.preventDefault());
 addEventListener('mousemove', e => {
   if (mode !== 'move' || player.dead || paused || onTitle()) return;
   const locked = document.pointerLockElement === canvas;
@@ -2646,6 +2656,26 @@ let toastTimer;
 function toast(msg) {
   const t = $('toast'); t.textContent = msg; t.classList.add('on');
   clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('on'), 1800);
+}
+
+// ---------- 총 ----------
+// 손을 내리고(이동 모드) 있을 때 든다. 좌클릭 쏘기, 우클릭 조준, R 탄창 빼기, T 탄창 넣기, V 장전손잡이, B 조정간
+const gunReady = () => mode === 'move' && !player.dead && !paused && !onTitle() && !opening.active;
+let gunHud = '';
+const gp = makeGunplay({ camera, sfx, seed,
+  targets: () => [...aimMeshes(), lampInst.poles, lampInst.heads],
+  onHit: bulletHit,
+  aim: (dp, dy) => { basePitch = clamp(basePitch + dp, -1.45, 1.45); baseYaw += dy; },
+  toast,
+  hud: t => { if (t !== gunHud) { gunHud = t; $('gunInfo').textContent = t; } },
+});
+function bulletHit(hit, vel) {
+  const p = hit.point, P = hit.object.userData.P, n = vel.clone().normalize().negate();
+  for (let k = 0; k < 5; k++) debrisP.spawn(p.x + n.x * 0.05, p.y + n.y * 0.05, p.z + n.z * 0.05, n.x * 3 + (Math.random() - 0.5) * 4, n.y * 3 + Math.random() * 3, n.z * 3 + (Math.random() - 0.5) * 4, 0.3 + Math.random() * 0.4);
+  for (let k = 0; k < 3; k++) dustP.spawn(p.x, p.y, p.z, n.x * 1.5 + (Math.random() - 0.5), n.y * 1.5 + Math.random() * 0.6, n.z * 1.5 + (Math.random() - 0.5), 0.6 + Math.random() * 0.8);
+  sfx.hit(p, !!(P && (P.car || P.kind === 'bus')));
+  // 이미 떨어져 나온 조각과 차는 탄을 맞으면 조금 밀린다(탄 4g × 900m/s를 조금 부풀림)
+  if (P && P.dynamic && P.body && !mirror()) { const j = vel.clone().multiplyScalar(0.012); P.body.applyImpulseAtPoint({ x: j.x, y: j.y, z: j.z }, { x: p.x, y: p.y, z: p.z }, true); }
 }
 
 // ---------- 웹캠: 손 / 얼굴 (별도 일꾼에서 인식) ----------
@@ -2850,7 +2880,8 @@ function updateHead(dt, now) {
   head.yawOff += (ty - head.yawOff) * k;
   head.pitchOff += (tp - head.pitchOff) * k;
   head.fov += (tf - head.fov) * k;
-  if (Math.abs(camera.fov - head.fov) > 0.01) { camera.fov = head.fov; camera.updateProjectionMatrix(); }
+  const fov = head.fov * gp.fovMul - gp.fovPunch;
+  if (Math.abs(camera.fov - fov) > 0.01) { camera.fov = fov; camera.updateProjectionMatrix(); }
   let txt = '머리 시점: ' + (head.enabled ? '켬' : '끔');
   if (head.enabled && vision.ready) txt += !head.neutral ? ' · 정면을 보세요(기준 잡는 중)' : (now - head.lastSeen < 500 ? ' · 얼굴 인식됨' : ' · 얼굴 안 보임');
   $('headInfo').textContent = vision.ready ? txt : '';
@@ -3295,7 +3326,8 @@ function step(now, draw) {
   } else {
     if (!paused || net.on) updatePlayer(dt);
     updateHead(dt, now);
-    camera.rotation.set(clamp(basePitch + head.pitchOff, -1.5, 1.5), baseYaw + head.yawOff, player.dead ? Math.min(0.5, player.deadT) : 0);
+    gp.update(dt, gunReady());
+    camera.rotation.set(clamp(basePitch + head.pitchOff + gp.viewPitch, -1.5, 1.5), baseYaw + head.yawOff + gp.viewYaw, player.dead ? Math.min(0.5, player.deadT) : 0);
     if (!paused && !player.dead) played += dt;
   }
   eye.position.copy(camera.position); eye.matrixWorld.copy(camera.matrixWorld);
@@ -3313,7 +3345,7 @@ function step(now, draw) {
   shakeOff.set(Math.random() - 0.5, Math.random() - 0.5, Math.random() - 0.5).multiplyScalar(shake * 1.2);
   camera.position.add(shakeOff);
   document.body.classList.toggle('underwater', camera.position.y < SEA_Y && !onIsland(camera.position.x, camera.position.z));
-  if (draw) renderer.render(scene, camera);
+  if (draw) { renderer.render(scene, camera); if (!onTitle()) gp.render(renderer); }
   camera.position.sub(shakeOff);
   if (draw) draw2d(now);
   $('clock').textContent = clockText();
@@ -3327,4 +3359,4 @@ if (CODE_RE.test(qs.get('room') || '')) joinRoom(qs.get('room'));
 
 // 시험용: 브라우저 콘솔에서 상태 보기
 window.__game = { handShape, SHAPE, net, players, byId, matList, initial, snapshot, restart, joinRoom, die, buses, busPlan, ringBell, atStop, busLocal, keys, plan, surfaceY, opening, startOpening, sfx, kit, pieces, cracks, broken, cast, carve, player, processHands, setMode, hands, world, splitPiece, crack, makeDynamic, V3, renderer, scene, camera,
-  crumple, explode, disintegrate, classify, FIST, OPEN, INDEX, THUMB, MIDDLE, crumplePiece, fragment, cars, lamps, time, promoteLamp, onIsland, components, setPaused, updateMode, look: (y, p) => { baseYaw = y; basePitch = p; }, get mode() { return mode; } };
+  crumple, explode, disintegrate, classify, FIST, OPEN, INDEX, THUMB, MIDDLE, crumplePiece, fragment, cars, lamps, time, promoteLamp, onIsland, components, setPaused, updateMode, look: (y, p) => { baseYaw = y; basePitch = p; }, get mode() { return mode; }, gp, gunReady };
