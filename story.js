@@ -1,0 +1,329 @@
+// 이야기 모드: 날짜, 하루의 목표, 아지트(작업대·잠), 뉴스, 결말. docs/story.md를 따른다.
+// 세상(섬, 적, 총)은 main.js가 맡고, 여기서는 "오늘 무엇을 해야 하나"와 그 사이의 화면만 다룬다.
+import * as THREE from 'three';
+
+const V3 = THREE.Vector3;
+const KEY = 'awakening.story.v1';
+const BLOODY = { soldiers: 6, broken: 120 };   // 이 선을 넘으면 뉴스가 '테러범'으로 부른다
+const UNLOCK = { explode: 3, quake: 3, wave: 4 };  // 날짜별로 몸이 받아들이는 힘(그 전엔 못 쓴다)
+
+const CSS = `
+#obj{position:fixed;left:18px;top:16px;font:15px/1.45 var(--title,sans-serif);color:#e8e2d6;text-shadow:0 1px 2px #000;pointer-events:none;max-width:46vw}
+#obj b{color:#ffcf7a;font-weight:normal;letter-spacing:.08em;margin-right:8px}
+#obj small{display:block;color:#b9b3a8;font-size:12px}
+body.title #obj,body.nohud #obj{display:none}
+.story-screen{position:fixed;inset:0;z-index:30;display:none;align-items:center;justify-content:center;background:rgba(6,7,9,.86);color:#e8e2d6;font:15px/1.6 var(--title,sans-serif)}
+.story-screen.on{display:flex}
+.story-screen .box{width:min(620px,92vw)}
+.story-screen h2{font-size:30px;margin:0 0 6px;letter-spacing:.04em}
+.story-screen .kicker{font-size:12px;letter-spacing:.4em;color:#ffcf7a;margin-bottom:10px}
+.story-screen .lines{margin:14px 0 20px;color:#cfc9bd}
+.story-screen .lines p{margin:0 0 6px}
+.story-screen .stats{display:flex;gap:26px;margin:0 0 22px;color:#b9b3a8;font-size:13px}
+.story-screen .stats b{display:block;font-size:26px;color:#fff;font-weight:normal}
+#news .paper{background:#ece6d8;color:#1d1b18;padding:20px 24px;margin:8px 0 18px;box-shadow:0 8px 30px rgba(0,0,0,.5)}
+#news .paper .mast{font-size:11px;letter-spacing:.3em;border-bottom:2px solid #1d1b18;padding-bottom:4px;margin-bottom:10px}
+#news .paper h3{font-size:24px;line-height:1.3;margin:0 0 8px}
+#news .paper p{margin:0;font-size:14px;color:#3b3833}
+`;
+
+export function makeStory(ctx) {
+  // ctx: { plan, scene, toast, sfx, enemies, gp, bench, me() → V3 발, place(x, z, yaw), resetWorld(),
+  //        surfaceY(x, z), nearRoad(x, z) → { p, dir }, buildings() → [{ x, z, h, area }], parkTruck(p, dir, paint),
+  //        broken() → 부순 수, heal(), lock(), unlock(), onEnd() }
+  const { plan } = ctx;
+  const st = document.createElement('style'); st.textContent = CSS; document.head.append(st);
+  const $ = (tag, attrs = {}, html = '') => { const e = document.createElement(tag); Object.assign(e, attrs); if (html) e.innerHTML = html; return e; };
+  const objEl = $('div', { id: 'obj', className: 'hud' }); document.body.append(objEl);
+  const scr = id => { const e = $('div', { id, className: 'story-screen' }); e.append($('div', { className: 'box' })); document.body.append(e); return e; };
+  const hideEl = scr('hideout'), newsEl = scr('news');
+
+  let on = false, S = null, run = null, overlay = null;
+  const marks = new THREE.Group(); ctx.scene.add(marks);
+
+  // ---------- 저장 ----------
+  const fresh = () => ({ seed: plan.seed, day: 1, blood: { soldiers: 0, broken: 0 }, evidence: 0, kit: null, armed: false, at: null, ended: null });
+  function load() { try { const s = JSON.parse(localStorage.getItem(KEY)); return s && s.seed === plan.seed ? s : null; } catch { return null; } }
+  function save() { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch { /* 저장 못 해도 이어서 논다 */ } }
+  const bloody = () => S.blood.soldiers >= BLOODY.soldiers || S.blood.broken >= BLOODY.broken;
+
+  // ---------- 장소: 시드가 정한 섬 위에서 규칙으로 고른다 ----------
+  const home = { x: plan.start.x, z: plan.start.z, yaw: plan.start.yaw };
+  const dist = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);
+  const sites = {};
+  function pickSites() {
+    if (sites.hide) return;
+    // 아지트: 집에서 섬을 따라 120도쯤 돌아간 해안 쪽 맨홀
+    const th = Math.atan2(home.z, home.x) + 2.1, R = plan.ringR(th) - 4;
+    const r = ctx.nearRoad(Math.cos(th) * R, Math.sin(th) * R);
+    sites.hide = { x: r.p.x, z: r.p.z };
+    const bs = ctx.buildings().filter(b => dist(b, sites.hide) > 110 && dist(b, home) > 80);
+    // 3일차: 가장 높은 건물(세린 연구소)
+    const lab = bs.reduce((a, b) => (b.h > (a?.h ?? 0) ? b : a), null) || { x: plan.downtown.x, z: plan.downtown.z };
+    sites.lab = ctx.nearRoad(lab.x, lab.z).p;
+    // 4일차: 길이 가장 많이 모이는 교차로(회수팀 지휘 차량)
+    let best = null, bv = -1;
+    for (const n of plan.nodes) { const v = n.out.length * 10 - Math.abs(dist(n, sites.hide) - 220) * 0.05; if (n.out.length >= 3 && dist(n, sites.hide) > 120 && dist(n, sites.lab) > 80 && v > bv) { bv = v; best = n; } }
+    sites.van = ctx.nearRoad((best || plan.downtown).x, (best || plan.downtown).z);
+    // 5일차: 바닷가 큰 건물(최정훈이 묵는 호텔)
+    const far = Math.max(...bs.map(b => Math.hypot(b.x, b.z)), 1);
+    const hotel = bs.filter(b => Math.hypot(b.x, b.z) > far * 0.6 && dist(b, sites.lab) > 90).reduce((a, b) => (b.area > (a?.area ?? 0) ? b : a), null) || bs[0] || home;
+    sites.hotel = ctx.nearRoad(hotel.x, hotel.z).p;
+    // 6일차: 섬 반대편 방송 송신탑. 최정훈은 도심 한복판 지휘소에
+    const tt = Math.atan2(sites.hide.z, sites.hide.x) + Math.PI, TR = plan.ringR(tt) - 10;
+    sites.tower = ctx.nearRoad(Math.cos(tt) * TR, Math.sin(tt) * TR).p;
+    sites.boss = ctx.nearRoad(plan.downtown.x, plan.downtown.z).p;
+  }
+
+  // ---------- 표시: 빛기둥, 물건 ----------
+  const beamMat = new THREE.MeshBasicMaterial({ color: 0xffcf7a, transparent: true, opacity: 0.22, depthWrite: false, blending: THREE.AdditiveBlending });
+  const beamGeo = new THREE.CylinderGeometry(0.6, 0.6, 220, 10, 1, true).translate(0, 110, 0);
+  function beam(at) { const m = new THREE.Mesh(beamGeo, beamMat); m.position.set(at.x, ctx.surfaceY(at.x, at.z), at.z); marks.add(m); return m; }
+  const box = (w, h, d, c, emis = 0) => new THREE.Mesh(new THREE.BoxGeometry(w, h, d), new THREE.MeshStandardMaterial({ color: c, roughness: 0.6, emissive: c, emissiveIntensity: emis }));
+  function manhole(at) {
+    const g = new THREE.Group(), y = ctx.surfaceY(at.x, at.z);
+    const lid = new THREE.Mesh(new THREE.CylinderGeometry(0.75, 0.75, 0.06, 20), new THREE.MeshStandardMaterial({ color: 0x2c2a27, roughness: 0.5, metalness: 0.6 }));
+    lid.position.set(0.9, 0.03, 0); lid.rotation.z = 0.05; g.add(lid);
+    const hole = new THREE.Mesh(new THREE.CircleGeometry(0.72, 20), new THREE.MeshBasicMaterial({ color: 0x000000 })); hole.rotation.x = -Math.PI / 2; hole.position.y = 0.02; g.add(hole);
+    const cone = box(0.3, 0.6, 0.3, 0xd86a1e, 0.2); cone.position.set(-1.1, 0.3, 0.6); g.add(cone);
+    g.position.set(at.x, y, at.z); marks.add(g); return g;
+  }
+  function item(at, kind) {
+    const g = new THREE.Group(), y = ctx.surfaceY(at.x, at.z);
+    const body = kind === 'server' ? box(0.6, 0.9, 0.5, 0x2b3036, 0.05) : kind === 'van' ? box(0.45, 0.3, 0.35, 0x111111) : box(0.12, 0.02, 0.22, 0x0d0d10);
+    body.position.y = kind === 'phone' ? 0.85 : kind === 'server' ? 0.45 : 0.15; g.add(body);
+    if (kind === 'phone') { const t = box(0.7, 0.8, 0.7, 0x5a4636); t.position.y = 0.4; g.add(t); }
+    const led = box(0.05, 0.05, 0.05, 0x59f0d0, 2); led.position.set(0.15, body.position.y + 0.2, 0.2); g.add(led);
+    g.position.set(at.x, y, at.z); marks.add(g); return g;
+  }
+  function tower(at) {
+    const g = new THREE.Group(), y = ctx.surfaceY(at.x, at.z), m = new THREE.MeshStandardMaterial({ color: 0xb8433a, roughness: 0.7 });
+    for (let i = 0; i < 4; i++) { const leg = new THREE.Mesh(new THREE.BoxGeometry(0.35, 60, 0.35), m); const a = i * Math.PI / 2 + 0.785; leg.position.set(Math.cos(a) * 2.2, 30, Math.sin(a) * 2.2); g.add(leg); }
+    for (let k = 1; k < 10; k++) { const ring = new THREE.Mesh(new THREE.BoxGeometry(4.6, 0.25, 4.6), m); ring.position.y = k * 6; g.add(ring); }
+    const tip = box(0.5, 0.5, 0.5, 0xff3020, 3); tip.position.y = 61; g.add(tip);
+    g.position.set(at.x, y, at.z); marks.add(g); return g;
+  }
+  function clearMarks() { for (const c of marks.children.slice()) marks.remove(c); }
+
+  // ---------- 적 배치 ----------
+  function guards(at, n, kinds, R0, R1) {
+    for (let i = 0; i < n; i++) {
+      const a = i / n * Math.PI * 2 + Math.random() * 0.5, r = R0 + Math.random() * (R1 - R0);
+      const x = at.x + Math.cos(a) * r, z = at.z + Math.sin(a) * r;
+      if (!plan.onIsland(x, z)) continue;
+      ctx.enemies.spawn(kinds[i % kinds.length], new V3(x, ctx.surfaceY(x, z), z), { yaw: Math.atan2(at.x - x, at.z - z) + (Math.random() - 0.5) * 1.5 });
+    }
+  }
+
+  // ---------- 하루 ----------
+  // 단계: { text, sub, at, r, kind: 'leave' | 'reach' | 'take' | 'enter' | 'capture' | 'tower', done }
+  const DAYS = {
+    1: {
+      title: '아파트 탈출', start: () => home,
+      setup() {
+        guards(home, 9, ['soldier'], 30, 62);
+        ctx.toast('집 둘레가 봉쇄됐다. 감시가 빈 틈으로 빠져나가야 한다.');
+        return [{ kind: 'leave', text: '봉쇄선 밖으로', sub: '앉으면(C) 덜 보인다. 벽을 뚫고 X로 차서 길을 낸다', at: home, r: 170 }];
+      },
+      night: '그날 밤, 공사장 컨테이너 안에서 눈을 붙였다.',
+    },
+    2: {
+      title: '아지트까지', start: () => S.at || home,
+      setup() {
+        const a = S.at || home, mid = { x: (a.x + sites.hide.x) / 2, z: (a.z + sites.hide.z) / 2 };
+        const r = ctx.nearRoad(mid.x, mid.z); ctx.parkTruck(r.p, r.dir);
+        guards(r.p, 4, ['soldier'], 4, 12); guards(sites.hide, 3, ['soldier'], 25, 45);
+        ctx.toast('무진: "야, 뉴스 봤다. 너 그런 놈 아닌 거 안다. 하수처리장 기억나? 거기로 와."');
+        return [{ kind: 'enter', text: '하수처리장 맨홀로', sub: S.armed ? '' : '쓰러뜨린 군인을 뒤지면(F) 총을 빼앗을 수 있다', at: sites.hide, r: 3.5 }];
+      },
+    },
+    3: {
+      title: '증거 1 — 연구소 서버', start: () => sites.hide,
+      setup() {
+        guards(sites.lab, 6, ['soldier'], 8, 30); guards(sites.lab, 3, ['agent'], 3, 10);
+        ctx.toast('무진: "세린 연구소 격리 기록. 서버를 통째로 빼던 중이래. 그걸 가져와."');
+        return [{ kind: 'take', text: '연구소 앞 서버 상자에서 하드디스크 뜯기', at: sites.lab, r: 2.6, item: 'server' }, { kind: 'enter', text: '아지트로 돌아가기', at: sites.hide, r: 3.5 }];
+      },
+    },
+    4: {
+      title: '증거 2 — 지휘 차량', start: () => sites.hide,
+      setup() {
+        ctx.parkTruck(sites.van.p, sites.van.dir, 0x15161a);
+        guards(sites.van.p, 6, ['agent'], 6, 22);
+        ctx.toast('최정훈(무전): "한 박사, 가방만 돌려줘. 그럼 다 없던 일이야."');
+        const at = sites.van.p.clone().addScaledVector(new V3(-sites.van.dir.z, 0, sites.van.dir.x), 2.6);
+        return [{ kind: 'take', text: '교차로의 검은 지휘 차량에서 통신 기록 장치 떼기', at, r: 2.6, item: 'van' }, { kind: 'enter', text: '아지트로 돌아가기', at: sites.hide, r: 3.5 }];
+      },
+    },
+    5: {
+      title: '증거 3 — 최정훈의 휴대폰', start: () => sites.hide,
+      setup() {
+        guards(sites.hotel, 5, ['agent'], 5, 18); guards(sites.hotel, 3, ['soldier'], 18, 35);
+        ctx.toast('무진: "최정훈이 바닷가 호텔에 묵는대. 휴대폰을 노려."');
+        return [{ kind: 'take', text: '호텔 앞 탁자 위의 휴대폰', at: sites.hotel, r: 2.6, item: 'phone' }, { kind: 'enter', text: '아지트로 돌아가기', at: sites.hide, r: 3.5 }];
+      },
+    },
+    6: {
+      title: '자백', start: () => sites.hide,
+      setup() {
+        guards(sites.boss, 6, ['agent'], 6, 20); guards(sites.boss, 4, ['soldier'], 20, 40);
+        const y = ctx.surfaceY(sites.boss.x, sites.boss.z);
+        run.boss = ctx.enemies.spawn('boss', new V3(sites.boss.x, y, sites.boss.z), {});
+        tower(sites.tower);
+        ctx.toast('무진: "증거는 셋. 이제 그 사람 입으로 말하게 해야 돼."');
+        return [
+          { kind: 'capture', text: '도심 지휘소의 최정훈을 쓰러뜨리고 붙잡기(F)', at: sites.boss, r: 3, follow: true },
+          { kind: 'tower', text: '섬 반대편 방송 송신탑으로', at: sites.tower, r: 10 },
+        ];
+      },
+    },
+  };
+
+  function beginDay(saveFirst = true) {
+    pickSites();
+    if (saveFirst) save();
+    ctx.resetWorld();
+    clearMarks();
+    ctx.gp.reset(S.kit ? { save: S.kit } : { story: true });
+    ctx.enemies.tune.acc = S.evidence > 0 && !bloody() ? 0.5 : 1;
+    const D = DAYS[S.day], s0 = D.start();
+    run = { steps: [], i: 0, broken0: 0, beam: null, item: null };
+    if (S.day >= 2) manhole(sites.hide);
+    run.steps = D.setup();
+    const t = run.steps[0].kind === 'leave' ? null : run.steps[0].at;
+    ctx.place(s0.x, s0.z, s0.yaw ?? (t ? Math.atan2(-(t.x - s0.x), -(t.z - s0.z)) : 0));
+    show();
+    if (ctx.enemies.tune.acc < 1) setTimeout(() => ctx.toast('군의 사격 지침이 "생포"로 바뀌었다 — 증거가 퍼지고 있다'), 4200);
+  }
+  function show() {
+    const s = run.steps[run.i];
+    if (run.beam) { marks.remove(run.beam); run.beam = null; }
+    if (run.item) { marks.remove(run.item); run.item = null; }
+    if (!s) return;
+    if (s.kind !== 'leave') run.beam = beam(s.at);
+    if (s.item) run.item = item(s.at, s.item);
+  }
+  function next() { run.i++; show(); ctx.sfx.clink?.(); }
+
+  // ---------- 아지트 ----------
+  function openHideout(early) {
+    const b = hideEl.firstChild;
+    let gift = '';
+    if (!run.stocked) { run.stocked = true; const n = 60 + S.day * 15; ctx.gp.kit.loose['5.56'] = (ctx.gp.kit.loose['5.56'] || 0) + n; gift = `<p>무진이 두고 간 상자: 5.56mm 낱알 ${n}발.</p>`; }
+    b.innerHTML = `<div class="kicker">${S.day}일차 · 아지트</div><h2>하수처리장 지하</h2>
+      <div class="lines"><p>젖은 콘크리트 냄새. 무진이 들여놓은 야전침대와 작업대.</p>${gift}</div>`;
+    const btn = (t, sm, f, primary) => { const e = $('button', { className: 'btn' + (primary ? ' primary' : '') }, `${t} <small>${sm}</small>`); e.onclick = f; b.append(e); return e; };
+    btn('작업대', '부착물 · 탄 옮기기', () => { hideEl.classList.remove('on'); ctx.bench.open(); });
+    const z = btn('잠자기', early ? '오늘 일을 마친 뒤에' : '저장 · 다음 날', () => sleep(), !early); z.disabled = !!early;
+    btn('밖으로', '', () => closeOverlay());
+    hideEl.classList.add('on'); overlay = 'hideout'; ctx.unlock();
+  }
+  function closeOverlay() { hideEl.classList.remove('on'); newsEl.classList.remove('on'); overlay = null; ctx.lock(); }
+
+  // ---------- 잠과 뉴스 ----------
+  function headline() {
+    const k = S.blood.soldiers, ev = S.evidence, bad = bloody();
+    if (ev > 0 && bad) return ['유출 문서, 테러범의 물타기인가', `세린첨단물성 내부 문서가 퍼지고 있지만, 군인 ${k}명을 숨지게 한 한모 씨의 말을 믿을 수 있느냐는 목소리가 크다.`];
+    if (ev > 0) return ['세린 내부 문서 유출… "격리 실패 은폐" 정황', `봉쇄 작전을 지휘하는 군은 용의자 한모 씨에 대한 사격 지침을 '생포'로 바꿨다. 확보된 문서 ${ev}건.`];
+    if (bad) return [`테러범 한모 씨, 군인 ${k}명 살해… 사살 명령`, '군은 해무도 전역에 사살 명령을 내렸다. 세린첨단물성은 "단독 범행"이라는 입장을 되풀이했다.'];
+    return ['해무도 봉쇄 계속… 도주 중인 연구원 한모 씨', '세린첨단물성은 "연구원 개인의 일탈이며 회사와 무관한 단독 범행"이라고 밝혔다.'];
+  }
+  function sleep(night) {
+    hideEl.classList.remove('on');
+    S.blood.broken += ctx.broken() - run.broken0;
+    S.kit = ctx.gp.snapshot();
+    if (S.day === 1) { const p = ctx.me(); S.at = { x: p.x, z: p.z }; }
+    ctx.heal();
+    const [h, p] = headline(), day = S.day;
+    S.day++;
+    save();
+    const b = newsEl.firstChild;
+    b.innerHTML = `<div class="kicker">${day}일차 밤</div>${night ? `<div class="lines"><p>${night}</p></div>` : ''}
+      <div class="paper"><div class="mast">해무 일보 · 아침 뉴스</div><h3>${h}</h3><p>${p}</p></div>
+      <div class="stats"><div><b>${S.blood.soldiers}</b>숨진 군인</div><div><b>${S.blood.broken}</b>부순 것</div><div><b>${S.evidence}/3</b>증거</div></div>`;
+    const go = $('button', { className: 'btn primary' }, `${S.day}일차 <small>${DAYS[S.day]?.title || ''}</small>`);
+    go.onclick = () => { newsEl.classList.remove('on'); overlay = null; ctx.lock(); beginDay(false); };
+    b.append(go);
+    newsEl.classList.add('on'); overlay = 'news'; ctx.unlock();
+  }
+
+  // ---------- 결말 ----------
+  function ending(kill) {
+    const bad = bloody();
+    const E = kill
+      ? { k: '결말 · 처형', h: '최정훈은 송신탑 아래에서 쓰러졌다', p: ['자백 녹음은 방송을 탔지만, 회사는 "관리자 한 명의 일탈"이라고 선을 그었다. 세린첨단물성은 살아남았다.', '그날 밤 전화가 울렸다. "아빠 생일 축하해! 언제 와?"'] }
+      : bad
+        ? { k: '결말 · 묻힌 목소리', h: '"테러범의 협박 녹음"', p: [`방송은 나갔다. 그러나 군인 ${S.blood.soldiers}명의 이름이 먼저 불렸다. 사람들은 녹음보다 피를 기억했다.`, '최정훈은 증인석에 서지 않았다. 해무도의 봉쇄는 풀리지 않았다.'] }
+        : { k: '결말 · 진실', h: '세린첨단물성, 시료 7호 은폐 시인', p: ['최정훈의 자백과 증거 세 건이 함께 방송됐다. 군은 봉쇄를 풀고 회수팀을 체포했다.', '한재윤은 스스로 걸어 나와 조사를 받았다. 몸 안의 시료 7호가 어떻게 될지는 아무도 모른다.'] };
+    S.ended = E.k; save();
+    const b = newsEl.firstChild;
+    b.innerHTML = `<div class="kicker">${E.k}</div><h2>${E.h}</h2><div class="lines">${E.p.map(t => `<p>${t}</p>`).join('')}</div>
+      <div class="stats"><div><b>${S.blood.soldiers}</b>숨진 군인</div><div><b>${S.blood.broken}</b>부순 것</div><div><b>${S.evidence}/3</b>증거</div></div>`;
+    const go = $('button', { className: 'btn primary' }, '처음 화면으로');
+    go.onclick = () => { localStorage.removeItem(KEY); ctx.onEnd(); };
+    b.append(go);
+    newsEl.classList.add('on'); overlay = 'end'; ctx.unlock();
+  }
+  function choice() {
+    const b = hideEl.firstChild;
+    b.innerHTML = `<div class="kicker">방송 송신탑</div><h2>녹음은 끝났다</h2>
+      <div class="lines"><p>최정훈이 묶인 손으로 몸을 비튼다. "그 녹음, 아무도 안 믿어. 너만 사라지면 돼."</p><p>송출 버튼 옆에서, 그가 달려든다.</p></div>`;
+    const k = $('button', { className: 'btn' }, '처형한다 <small>복수</small>'); k.onclick = () => { hideEl.classList.remove('on'); ending(true); };
+    const s = $('button', { className: 'btn primary' }, '살려 둔다 <small>증인으로</small>'); s.onclick = () => { hideEl.classList.remove('on'); ending(false); };
+    b.append(k, s);
+    hideEl.classList.add('on'); overlay = 'choice'; ctx.unlock();
+  }
+
+  // ---------- 매 화면 ----------
+  function update() {
+    if (!on || overlay || !run) return;
+    const s = run.steps[run.i];
+    if (!s) return;
+    const me = ctx.me();
+    if (s.follow && run.boss && run.beam) run.beam.position.set(run.boss.pos.x, run.boss.pos.y, run.boss.pos.z);
+    if (s.follow && run.boss) { s.at = run.boss.pos; if (run.boss.surrender && !run.knelt) { run.knelt = true; ctx.toast('최정훈이 무릎을 꿇었다 — 다가가서 F'); } }
+    const d = dist(me, s.at);
+    if (s.kind === 'leave' && d > s.r) { const D = DAYS[S.day]; run.i++; show(); sleep(D.night); return; }
+    if (s.kind === 'tower' && d < s.r) { run.i++; show(); choice(); return; }
+    objEl.innerHTML = `<b>${S.day}일차</b>${s.text} — ${s.kind === 'leave' ? `${Math.max(0, Math.round(s.r - d))}m 남음` : `${Math.round(d)}m`}${s.sub ? `<small>${s.sub}</small>` : ''}`;
+  }
+  // F: 지금 단계의 물건·사람·입구를 다룬다. 다뤘으면 true
+  function interact() {
+    if (!on || overlay || !run) return false;
+    const s = run.steps[run.i], me = ctx.me();
+    if (s && dist(me, s.at) < s.r + 0.6) {
+      if (s.kind === 'take') { S.evidence++; ctx.toast(`증거 확보 (${S.evidence}/3) — 아지트로 가져가서 무진에게 보낸다`); next(); return true; }
+      if (s.kind === 'enter') { next(); openHideout(); return true; }
+      if (s.kind === 'capture') {
+        if (!run.boss?.surrender) { ctx.toast('아직 맞서고 있다 — 먼저 쓰러뜨려야 한다'); return true; }
+        ctx.enemies.list.splice(ctx.enemies.list.indexOf(run.boss), 1); ctx.scene.remove(run.boss.m.g);
+        ctx.toast('최정훈을 묶었다. 자백은 송신탑에서 받는다.'); next(); return true;
+      }
+    }
+    // 아지트 입구: 언제든 들어가 작업대를 쓸 수 있다. 잠은 오늘 일을 마친 뒤에만
+    if (S.day >= 2 && sites.hide && dist(me, sites.hide) < 4) { openHideout(!!s); return true; }
+    return false;
+  }
+
+  return {
+    get on() { return on; },
+    get overlay() { return overlay; },
+    get day() { return S?.day; },
+    get armed() { return !on || !!S?.armed; },
+    get state() { return S; },
+    sites,
+    saved() { const s = load(); return s && !s.ended ? s : null; },
+    // 새로 시작하거나(fresh) 저장한 날의 아침부터
+    start(newGame) { on = true; S = (!newGame && load()) || fresh(); if (S.ended) S = fresh(); beginDay(); },
+    retry() { if (!on) return; S = load() || fresh(); beginDay(false); },
+    leave() { if (overlay === 'hideout') closeOverlay(); },
+    stop() { on = false; run = null; clearMarks(); objEl.innerHTML = ''; closeOverlay(); },
+    arm() { if (!on || S.armed) return false; S.armed = true; ctx.toast('군인의 소총을 빼앗았다 — 탄창은 덜 차 있다. 빈 탄창은 G를 누르고 있으면 채운다'); return true; },
+    allows(kind) { return !on || !UNLOCK[kind] || S.day >= UNLOCK[kind]; },
+    benchHere() { return !on || overlay === 'hideout'; },
+    benchClosed() { if (on && overlay === 'hideout') hideEl.classList.add('on'); },
+    killed(e) { if (on && e.kind === 'soldier') S.blood.soldiers++; },
+    target() { const s = on && !overlay && run?.steps[run.i]; return s && s.kind !== 'leave' ? s.at : null; },
+    interact, update,
+  };
+}

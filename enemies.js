@@ -7,12 +7,15 @@ const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const KINDS = {
   soldier: { name: '군인', hp: 100, cloth: 0x4d5a3c, skin: 0xc9a383, helmet: 0x3e4a30, acc: 0.55, dmg: [12, 22], speed: [1.6, 4.2] },
   agent: { name: '요원', hp: 120, cloth: 0x1c1e23, skin: 0xc9a383, helmet: null, acc: 0.65, dmg: [15, 25], speed: [1.7, 4.6] },
+  // 최정훈: 쓰러뜨리면 죽지 않고 무릎을 꿇는다(이야기 모드 마지막 날)
+  boss: { name: '최정훈', hp: 260, cloth: 0x5b6069, skin: 0xd0ab8b, helmet: null, acc: 0.45, dmg: [12, 20], speed: [1.5, 4.0], boss: true },
 };
 
 // ctx: { scene, groundY(x,z), los(a,b) → 막힘 없나, blocked(from, dir, dist), overGap(x,z), player() → { eye, feet, moving, crouch, dead },
 //        hurt(n, why), sfx, rand(), drop(kind) → { mags, parts }, killed(e, how), ash(pos), dust(pos) }
 export function makeEnemies(ctx) {
   const list = [];
+  const tune = { acc: 1 };   // 이야기 모드: 생포 명령이 내려지면 군인이 덜 정확하게 쏜다
   const mats = {}, mat = c => (mats[c] ||= new THREE.MeshStandardMaterial({ color: c, roughness: 0.85 }));
   const gunMat = mat(0x222428);
   const boxG = new Map(), boxGeo = (w, h, d) => { const k = w + ',' + h + ',' + d; if (!boxG.has(k)) boxG.set(k, new THREE.BoxGeometry(w, h, d)); return boxG.get(k); };
@@ -61,7 +64,8 @@ export function makeEnemies(ctx) {
 
   // ---------- 다치고 죽기 ----------
   function kill(e, how, dir) {
-    if (e.dead) return;
+    if (e.dead || e.surrender) return;
+    if (e.K.boss) { e.surrender = true; e.hp = 1; e.state = 'surrender'; e.m.flash.intensity = 0; ctx.surrender?.(e); return; }
     e.dead = true; e.hp = 0; e.how = how; e.deadT = 0; e.fall = dir ? dir.clone().setY(0).normalize() : new V3(Math.sin(e.yaw), 0, Math.cos(e.yaw));
     e.m.flash.intensity = 0;
     e.loot = ctx.drop(e.kind);
@@ -70,7 +74,7 @@ export function makeEnemies(ctx) {
     ctx.killed?.(e, how);
   }
   function damage(e, n, dir, head) {
-    if (e.dead) return;
+    if (e.dead || e.surrender) return;
     e.hp -= head ? n * 4 : n;
     e.stagger = 0.25;
     if (e.hp <= 0) kill(e, 'shot', dir);
@@ -97,7 +101,7 @@ export function makeEnemies(ctx) {
   function shoot(e, P) {
     const muzzle = new V3(0, 0.01, -0.6); e.m.gun.localToWorld(muzzle);
     const d = muzzle.distanceTo(P.eye);
-    let p = e.K.acc - d / 110;
+    let p = e.K.acc * tune.acc - d / 110;
     if (P.moving) p *= 0.65;
     if (P.crouch) p *= 0.75;
     p = clamp(p * Math.min(1, 0.4 + e.aimT), 0.05, 0.7);
@@ -136,6 +140,7 @@ export function makeEnemies(ctx) {
   };
 
   function think(e, dt, P) {
+    if (e.surrender) { faceTo(e, P.feet, dt, 2); return 0; }
     // 보기는 0.15초마다(시선 검사가 비싸다)
     e.seeT = (e.seeT ?? 0) - dt;
     if (e.seeT <= 0) { e.seeT = 0.15 + ctx.rand() * 0.05; e.seen = !P.dead && canSee(e, P); }
@@ -206,12 +211,13 @@ export function makeEnemies(ctx) {
     const sw = speed > 0 ? Math.min(0.7, 0.18 + speed * 0.12) : 0;
     m.legL.rotation.x = Math.sin(e.phase) * sw; m.legR.rotation.x = -Math.sin(e.phase) * sw;
     m.body.position.y = speed > 0 ? Math.abs(Math.cos(e.phase)) * 0.04 : Math.sin(e.phase) * 0.005;
+    if (e.surrender) { m.body.position.y = -0.42; m.legL.rotation.x = m.legR.rotation.x = -1.4; m.armR.rotation.x = m.armL.rotation.x = -2.9; m.gun.visible = false; return; }
     const aiming = e.state === 'combat';
     m.gun.rotation.x = aiming ? 0 : -0.5; m.armR.rotation.x = aiming ? -1.4 : -0.9; m.armL.rotation.x = aiming ? -1.55 : -1.1;
   }
 
   const api = {
-    list, KINDS,
+    list, KINDS, tune,
     spawn, kill, damage,
     clear() { for (const e of list) ctx.scene.remove(e.m.g); list.length = 0; for (const t of tracers) ctx.scene.remove(t.line); tracers.length = 0; },
     alive() { return list.filter(e => !e.dead).length; },

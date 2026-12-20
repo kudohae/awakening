@@ -9,9 +9,10 @@ import { makeCity, CELL, CURB, polyLen, pointAt, slicePoly, offsetPoly, inside }
 import { planBuses, DOOR_AHEAD } from './buses.js?v=3';
 import { makeNet, randomCode, CODE_RE } from './net.js?v=5';
 import { makeHandLog } from './handlog.js';
-import { makeGunplay } from './gunplay.js?v=3';
-import { makeWorkbench } from './workbench.js';
-import { makeEnemies } from './enemies.js';
+import { makeGunplay } from './gunplay.js?v=4';
+import { makeWorkbench } from './workbench.js?v=2';
+import { makeEnemies } from './enemies.js?v=2';
+import { makeStory } from './story.js';
 import { ATTACH, enemyDrop, crateDrop } from './gun.js';
 import { makeHands, classify, handScreen, toNdc, FIST, OPEN, INDEX, THUMB, MIDDLE, POSE_NAMES, CHARGE_MIN, CHARGE_FULL } from './gesture.js';
 import RAPIER from 'https://cdn.jsdelivr.net/npm/@dimforge/rapier3d-compat@0.14.0/rapier.es.js';
@@ -2452,7 +2453,8 @@ function camFwd() {
 const CAST_SFX = { cut: () => sfx.slice(), explode: p => sfx.boom(p, 1), crumple: p => sfx.crunch(p, 1.2), quake: p => sfx.rumble(p), wave: () => sfx.whump(), ash: p => sfx.ash(p), apart: p => sfx.rumble(p), together: p => sfx.crunch(p, 2) };
 function castSfx(kind, pos) { if (pos && !['explode', 'crumple', 'quake', 'ash'].includes(kind) && pos.distanceTo(eye.position) > 45) return; CAST_SFX[kind]?.(pos || null); }
 function cast(kind, o) {
-  if (player.dead || opening.active) return;
+  if (player.dead || opening.active || story.overlay) return;
+  if (!story.allows(kind)) { toast('몸이 아직 그 힘을 받아들이지 못한다'); return; }
   castSfx(kind);
   if (kind === 'cut') slashes.push({ path: o.path, t0: performance.now() });
   if (!mirror()) { runCast(kind, o, net.n, null); return; }
@@ -2586,21 +2588,21 @@ function updatePlayer(dt) {
 }
 const ZERO = new V3();
 // 처음 자리 둘레에서 비어 있는 땅을 찾아 선다
-function standUp() {
+function standUp(c = plan.start) {
   let spot = null;
   for (let k = 0; k < 60 && !spot; k++) {
-    const R = k ? 1 + k * 0.6 : net.on ? 1.1 : 0, a = k ? Math.random() * 6.283 : net.n * 0.785, x = plan.start.x + Math.cos(a) * R, z = plan.start.z + Math.sin(a) * R;
+    const R = k ? 1 + k * 0.6 : net.on ? 1.1 : 0, a = k ? Math.random() * 6.283 : net.n * 0.785, x = c.x + Math.cos(a) * R, z = c.z + Math.sin(a) * R;
     if (!onIsland(x, z) || overGap(x, z, 1)) continue;
     const y = surfaceY(x, z), hit = world.castRay(new RAPIER.Ray({ x, y: 150, z }, { x: 0, y: -1, z: 0 }), 200, true, undefined, RAY_GROUPS, undefined, player.body), top = hit ? 150 - (hit.timeOfImpact ?? hit.toi) : -99;
     if (top < y + 0.3 || k > 50) spot = { x, y: Math.max(y, top) + 0.95, z };
   }
-  spot ||= { x: plan.start.x, y: 30, z: plan.start.z };
+  spot ||= { x: c.x, y: 30, z: c.z };
   player.aboard = null;
   player.collider.setEnabled(true); player.collider.setCollisionGroups(GR.player);
   Object.assign(player, { dead: false, deadT: 0, vy: 0, np: null, gap: false, grounded: false, easing: false, easeOff: null, hp: 100, hurtAt: -1e9, crouch: false });
   player.body.setTranslation(spot, true); player.body.setNextKinematicTranslation(spot);
   camera.position.set(spot.x, spot.y + EYE_OFF, spot.z);
-  baseYaw = plan.start.yaw; basePitch = 0.08; shake = 0; played = 0;
+  baseYaw = c.yaw ?? 0; basePitch = 0.08; shake = 0; played = 0;
   $('dead').classList.remove('on'); setMode('move');
 }
 // 섬을 처음 모습으로 되돌린다(혼자일 때). 다시 불러오지 않으므로 웹캠도 그대로다
@@ -2632,6 +2634,7 @@ function rebuild() {
   live = true; nextId = DYN_ID;
 }
 function restart() {
+  if (story.on) { if (paused) setPaused(false); story.retry(); lockMouse(); toast('그날 아침으로'); return; }
   if (net.on) standUp(); else { rebuild(); toast('다시 시작'); }
   gp.reset();
   enemies.clear(); wave = 0;
@@ -2663,13 +2666,19 @@ addEventListener('keydown', e => {
   if (['KeyW', 'KeyA', 'KeyS', 'KeyD'].includes(e.code)) lockMouse();
   if (e.code === 'Escape') {
     if (bench.isOpen) { bench.close(); return; }
+    if (story.overlay) { if (story.overlay === 'hideout') story.leave(); return; }
     if ($('howto').classList.contains('on')) { $('howto').classList.remove('on'); return; }
     if (!onTitle() && !player.dead) setPaused(!paused);
     return;
   }
   if (e.code === 'Backquote') { document.body.classList.toggle('nohud'); return; }
-  if (e.code === 'Tab') { e.preventDefault(); if (!onTitle() && !paused && !opening.active && !player.dead) bench.toggle(); return; }
-  if (bench.isOpen) return;
+  if (e.code === 'Tab') {
+    e.preventDefault();
+    if (onTitle() || paused || opening.active || player.dead) return;
+    if (story.benchHere() || bench.isOpen) bench.toggle(); else toast('작업대는 아지트에 있다 — 길에서는 G를 누르고 있으면 탄을 옮긴다');
+    return;
+  }
+  if (bench.isOpen || story.overlay) return;
   if (onTitle() || paused || opening.active) return;
   if (e.code === 'Digit1') {   // 시험: 화면 가운데를 가로지르는 구불구불한 선
     const path = [];
@@ -2686,7 +2695,7 @@ addEventListener('keydown', e => {
   if (e.code === 'KeyG' && gunReady()) gp.fill(true);
   if (e.code === 'KeyC' && mode === 'move' && !player.dead && !player.aboard) { player.crouch = !player.crouch; }
   if (e.code === 'KeyX') kick();
-  if (e.code === 'KeyF' && mode === 'move' && !player.dead) lootHere();
+  if (e.code === 'KeyF' && mode === 'move' && !player.dead && !story.interact()) lootHere();
   if (e.code === 'F8') {   // 손 인식 녹화(랜드마크만). 끝내면 JSON 파일로 내려받는다
     e.preventDefault();
     if (!vision.ready) toast('웹캠을 켜야 녹화할 수 있다');
@@ -2728,7 +2737,7 @@ function toast(msg) {
 
 // ---------- 총 ----------
 // 손을 내리고(이동 모드) 있을 때 든다. 좌클릭 쏘기, 우클릭 조준, R 탄창 빼기, T 탄창 넣기, V 장전손잡이, B 조정간
-const gunReady = () => mode === 'move' && !player.dead && !paused && !onTitle() && !opening.active && !bench?.isOpen;
+const gunReady = () => mode === 'move' && !player.dead && !paused && !onTitle() && !opening.active && !bench?.isOpen && !story?.overlay && story?.armed !== false;
 let gunHud = '';
 const gp = makeGunplay({ camera, sfx, seed,
   targets: () => [...aimMeshes(), lampInst.poles, lampInst.heads, ...enemies.hitMeshes()],
@@ -2741,7 +2750,7 @@ const gp = makeGunplay({ camera, sfx, seed,
   scope: on => document.body.classList.toggle('scoped', on),
 });
 // 이야기 모드에서는 아지트에서만 연다. 자유 모드에서는 Tab으로 어디서나
-var bench = makeWorkbench({ gp, toast, onClose: () => lockMouse() });
+var bench = makeWorkbench({ gp, toast, onClose: () => { if (story.overlay === 'hideout') story.benchClosed(); else lockMouse(); } });
 
 // ---------- 발차기(X) ----------
 // 눈앞 2m 안의 조각을 찬다. 작은 덩어리(잘라 낸 벽 조각, 차, 가로등)는 밀려나고, 큰 건물은 꿈쩍하지 않는다
@@ -2783,7 +2792,7 @@ const enemies = makeEnemies({ scene, sfx, rand: Math.random,
   player: () => { const t = player.body.translation(); return { eye: camera.position.clone(), feet: new V3(t.x, t.y - 0.85, t.z), moving: walkDir().lengthSq() > 0, crouch: player.crouch, dead: player.dead }; },
   hurt: (n, why) => { hurt(n, why); document.body.classList.add('hit'); setTimeout(() => document.body.classList.remove('hit'), 160); },
   drop: kind => enemyDrop(Math.random, kind),
-  killed: (e, how) => { kills[e.kind] = (kills[e.kind] || 0) + 1; },
+  killed: (e, how) => { kills[e.kind] = (kills[e.kind] || 0) + 1; story.killed(e); },
   ash: p => { for (let k = 0; k < 160; k++) ashP.spawn(p.x + (Math.random() - 0.5) * 0.6, p.y + (Math.random() - 0.5) * 1.6, p.z + (Math.random() - 0.5) * 0.6, (Math.random() - 0.5) * 2, 0.5 + Math.random(), (Math.random() - 0.5) * 2, 3 + Math.random() * 3); },
 });
 const kills = {};
@@ -2812,9 +2821,10 @@ function roadPoint(minD, maxD) {
   }
   return null;
 }
-function parkTruck(p, dir) {
+const vanPaint = new THREE.MeshStandardMaterial({ color: 0x15161a, roughness: 0.35, metalness: 0.4 });
+function parkTruck(p, dir, black) {
   const rot = new THREE.Quaternion(), y = carPose(p, dir, rot);
-  const P = createPiece({ parts: TRUCK.parts, off: TRUCK.c.clone(), cuts: [], mats: [truckPaint, carGlass, carTire, carCut, carHead, carTail], cutIdx: 3, kind: 'car',
+  const P = createPiece({ parts: TRUCK.parts, off: TRUCK.c.clone(), cuts: [], mats: [black ? vanPaint : truckPaint, carGlass, carTire, carCut, carHead, carTail], cutIdx: 3, kind: 'car',
     pos: p.clone().setY(y).add(TRUCK.c.clone().applyQuaternion(rot)), rot, breakForce: 900 });
   P.loot = crateDrop(Math.random); P.lootName = '군용 트럭 짐칸';
   return P;
@@ -2833,8 +2843,8 @@ function dispatch(n, kind) {
   toast(kind === 'agent' ? '검은 정장의 무리가 들어왔다' : '군 병력이 출동했다');
 }
 function heatTick() {
-  if (PEACE || net.on || wave >= WAVES.length || broken.size < WAVES[wave] || player.dead || opening.active || onTitle()) return;
-  dispatch(3 + wave, wave >= 3 && wave % 2 === 1 ? 'agent' : 'soldier');
+  if (PEACE || net.on || wave >= WAVES.length || broken.size < WAVES[wave] || player.dead || opening.active || onTitle() || story.overlay || (story.on && story.day < 2)) return;
+  dispatch(3 + wave, wave >= 3 && wave % 2 === 1 && !(story.on && story.day < 3) ? 'agent' : 'soldier');
   wave++;
 }
 // F: 가까운 시체나 군용 트럭을 뒤진다
@@ -2846,6 +2856,7 @@ function lootHere() {
     if (P) { got = P.loot; src = P.lootName; P.loot = null; }
   }
   if (!got) { toast('뒤질 것이 없다'); return; }
+  if (got.mags && src.endsWith('의 몸')) story.arm();
   const r = gp.loot(got), bits = [];
   if (r.got.mags) bits.push(`탄창 ${r.got.mags}개`);
   for (const [, n] of Object.entries(r.got.rounds)) bits.push(`낱알 ${n}발`);
@@ -2853,6 +2864,56 @@ function lootHere() {
   if (r.left.length) bits.push(`주머니가 차서 탄창 ${r.left.length}개는 두고 옴`);
   sfx.clink();
   toast(`${src}: ${bits.join(', ') || '빈손'}`);
+}
+
+// ---------- 이야기 모드 ----------
+// 가장 가까운 차선 위의 점(선분에 수선을 내려 찾는다)
+function nearRoad(x, z) {
+  let best = null, bd = Infinity;
+  for (const h of plan.half) {
+    const lane = laneOf(h);
+    for (let k = 0; k < lane.length - 1; k++) {
+      const a = lane[k], b = lane[k + 1], dx = b.x - a.x, dz = b.z - a.z, L2 = dx * dx + dz * dz || 1;
+      const t = clamp(((x - a.x) * dx + (z - a.z) * dz) / L2, 0, 1), px = a.x + dx * t, pz = a.z + dz * t, d = (px - x) ** 2 + (pz - z) ** 2;
+      if (d < bd && onIsland(px, pz)) { bd = d; best = { p: new V3(px, 0, pz), dir: new V3(dx, 0, dz).normalize() }; }
+    }
+  }
+  return best || { p: new V3(plan.start.x, 0, plan.start.z), dir: new V3(1, 0, 0) };
+}
+function buildingsInfo() {
+  const out = [], b = new THREE.Box3();
+  for (const P of pieces) {
+    if (P.kind !== 'bld' || P.dynamic) continue;
+    const g = P.mesh.geometry; if (!g.boundingBox) g.computeBoundingBox();
+    b.copy(g.boundingBox).applyMatrix4(P.mesh.matrixWorld);
+    const x = (b.min.x + b.max.x) / 2, z = (b.min.z + b.max.z) / 2;
+    out.push({ x, z, h: b.max.y - groundH(x, z), area: (b.max.x - b.min.x) * (b.max.z - b.min.z) });
+  }
+  return out;
+}
+var story = makeStory({ plan, scene, sfx, toast, enemies, gp, bench,
+  me: () => { const t = player.body.translation(); return new V3(t.x, t.y - 0.85, t.z); },
+  place: (x, z, yaw) => standUp({ x, z, yaw }),
+  resetWorld: () => { if (!net.on) rebuild(); enemies.clear(); wave = 0; },
+  surfaceY, nearRoad, buildings: buildingsInfo, parkTruck,
+  broken: () => broken.size, heal: () => { player.hp = 100; },
+  lock: () => lockMouse(), unlock: () => document.exitPointerLock?.(), onEnd: () => toMenu() });
+// 제목 화면의 갈래: 이야기(저장된 날부터) 또는 자유(오프닝 없이 섬 전체, 작업대는 어디서나)
+let playMode = qs.has('free') ? 'free' : 'story', newGame = false;
+function showModes() {
+  for (const b of document.querySelectorAll('#modes button')) b.classList.toggle('on', b.dataset.m === playMode);
+  const sv = story.saved();
+  $('storyInfo').innerHTML = playMode !== 'story' ? '파괴할수록 군이 출동한다. 부착물은 모두 주어진다.'
+    : sv && !newGame ? `${sv.day}일차 아침부터 이어서 · 증거 ${sv.evidence}/3 <a href="#" id="storyNew">처음부터</a>` : newGame || !sv ? '누명을 쓴 연구원 한재윤의 엿새. 오프닝부터 시작한다.' : '';
+  $('storyNew')?.addEventListener('click', e => { e.preventDefault(); newGame = true; showModes(); });
+}
+for (const b of document.querySelectorAll('#modes button')) b.addEventListener('click', () => { playMode = b.dataset.m; showModes(); });
+showModes();
+function enterGame(after) {
+  if (net.on || playMode === 'free') { if (story.on) story.stop(); enterCity(); gp.reset(); after?.(); return; }
+  const sv = story.saved();
+  if (sv && !newGame) { enterCity(); story.start(false); after?.(); return; }
+  startOpening(() => { story.start(true); after?.(); });
 }
 
 // ---------- 체력 ----------
@@ -2980,7 +3041,7 @@ function updateTime(dt, now) {
   if (time.punchT > -0.5) time.punchT -= dt;
   if (time.punchT > 0) target = Math.min(target, 0.3);
   sfx.setSlow(time.punchT > 0);
-  if (paused || onTitle()) target = paused && !net.on ? 0 : 1;   // 함께할 때는 메뉴를 열어도 세상이 멈추지 않는다
+  if (paused || onTitle() || story?.overlay) target = (paused || story?.overlay) && !net.on ? 0 : 1;   // 함께할 때는 메뉴를 열어도 세상이 멈추지 않는다
   time.scale += (target - time.scale) * Math.min(1, dt * 9);
   if (Math.abs(time.scale - target) < 0.004) time.scale = target;
   const st = time.punchT > -0.5 ? '' : time.scale < 0.02 ? 'stop' : time.scale < 0.9 ? 'slow' : '';
@@ -3133,7 +3194,7 @@ function setPaused(v) {
 }
 document.addEventListener('pointerlockchange', () => {
   if (document.pointerLockElement === canvas) wasLocked = true;
-  else if (wasLocked && !player.dead && !onTitle() && !paused && !bench.isOpen && !$('howto').classList.contains('on')) setPaused(true);
+  else if (wasLocked && !player.dead && !onTitle() && !paused && !bench.isOpen && !story.overlay && !$('howto').classList.contains('on')) setPaused(true);
 });
 async function startVision() {
   const st = $('status');
@@ -3171,7 +3232,7 @@ async function startVision() {
     menu.textContent = '';
     const b = document.createElement('button');
     b.className = 'btn primary'; b.id = 'enter'; b.innerHTML = '섬으로 들어가기 <small>손이 준비됐다</small>';
-    b.addEventListener('click', () => startOpening(() => toast('손을 카메라 앞에 들어 보라')));
+    b.addEventListener('click', () => enterGame(() => toast('손을 카메라 앞에 들어 보라')));
     const hb = document.createElement('button');
     hb.className = 'btn'; hb.textContent = '손짓 익히기';
     hb.addEventListener('click', () => $('howto').classList.add('on'));
@@ -3203,7 +3264,7 @@ for (const id of ['newCity', 'newCity2']) $(id).addEventListener('click', newSee
 for (const id of ['retry', 'retry2']) $(id).addEventListener('click', restart);
 for (const id of ['menuBtn', 'menuBtn2']) $(id).addEventListener('click', toMenu);
 $('resume').addEventListener('click', () => { setPaused(false); lockMouse(); });
-$('nocam').addEventListener('click', () => { $('handInfo').textContent = '웹캠 꺼짐'; startOpening(() => toast('웹캠 없이 시험: 1~6 키')); });
+$('nocam').addEventListener('click', () => { $('handInfo').textContent = '웹캠 꺼짐'; enterGame(() => toast('웹캠 없이: 마법은 1~6 키, 총은 좌클릭')); });
 
 // ---------- 함께하기: 참여코드 넣기 ----------
 // 글자 칸을 쓰지 않고 누른 키를 직접 읽는다. 한글 입력 상태여도 영어 대문자로 들어간다
@@ -3546,12 +3607,13 @@ function step(now, draw) {
     camera.position.set(Math.cos(a) * 360, 140, Math.sin(a) * 360);
     camera.lookAt(0, 10, 0);
   } else {
-    if (!paused || net.on) updatePlayer(dt);
+    if ((!paused && !story.overlay) || net.on) updatePlayer(dt);
     updateHead(dt, now);
     gp.update(dt, gunReady());
     updateHp(dt);
     heatTick();
-    if (enemies.list.length && !paused) {
+    story.update();
+    if (enemies.list.length && !paused && !story.overlay) {
       const crushers = [];
       for (const P of pieces) if (P.dynamic && P.body && !P.mir) { const v = P.body.linvel(), sp = Math.hypot(v.x, v.y, v.z); if (sp > 5 && P.vol > 0.5) crushers.push({ p: P.mesh.position, r: Math.min(P.r3, 6), v: sp, vx: v.x, vz: v.z }); }
       enemies.update(gdt, now, crushers);
@@ -3588,4 +3650,4 @@ if (CODE_RE.test(qs.get('room') || '')) joinRoom(qs.get('room'));
 
 // 시험용: 브라우저 콘솔에서 상태 보기
 window.__game = { handShape, SHAPE, net, players, byId, matList, initial, snapshot, restart, joinRoom, die, buses, busPlan, ringBell, atStop, busLocal, keys, plan, surfaceY, opening, startOpening, sfx, kit, pieces, cracks, broken, cast, carve, player, processHands, setMode, hands, world, splitPiece, crack, makeDynamic, V3, THREE, renderer, scene, camera,
-  crumple, explode, disintegrate, classify, FIST, OPEN, INDEX, THUMB, MIDDLE, crumplePiece, fragment, cars, lamps, time, promoteLamp, onIsland, components, setPaused, updateMode, look: (y, p) => { baseYaw = y; basePitch = p; }, get mode() { return mode; }, gp, gunReady, bench, kick, hurt, enemies, dispatch, lootHere, kills };
+  crumple, explode, disintegrate, classify, FIST, OPEN, INDEX, THUMB, MIDDLE, crumplePiece, fragment, cars, lamps, time, promoteLamp, onIsland, components, setPaused, updateMode, look: (y, p) => { baseYaw = y; basePitch = p; }, get mode() { return mode; }, gp, gunReady, bench, kick, hurt, enemies, dispatch, lootHere, kills, story, nearRoad, enterGame };

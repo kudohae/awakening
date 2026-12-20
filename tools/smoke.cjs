@@ -27,7 +27,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     page.on('console', m => { if (m.type() === 'error') errors.push('console: ' + m.text()); });
 
     const t0 = Date.now();
-    await page.goto(`http://127.0.0.1:${PORT}/index.html?seed=${SEED}&peace`);
+    await page.goto(`http://127.0.0.1:${PORT}/index.html?seed=${SEED}&peace&free`);
     await page.waitForFunction(() => window.__game && window.__game.pieces && window.__game.pieces.length > 0, null, { timeout: 90000 });
     const init = await page.evaluate(() => ({ pieces: __game.pieces.length, bodies: __game.world.bodies.len(), cars: __game.cars.length }));
     check('섬 생성', init.pieces > 100, `조각 ${init.pieces}, 물리 몸체 ${init.bodies}, 차 ${init.cars}, ${((Date.now() - t0) / 1000).toFixed(1)}초`);
@@ -35,6 +35,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     // 웹캠 없이 들어가서 오프닝을 건너뛴다
     await page.click('#nocam');
     await sleep(300);
+    await page.evaluate(() => __game.startOpening());
     const op = await page.evaluate(() => __game.opening.active);
     check('오프닝 시작', op === true);
     await page.evaluate(() => __game.opening.finish());
@@ -264,6 +265,39 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     check('3초 더 돌리기', !st.nan, `약 ${fps.toFixed(0)} fps (소프트웨어 렌더링이라 실제보다 느림), 조각 ${st.n}${st.nan ? ', 위치가 NaN인 조각 있음' : ''}`);
     const r = await fresh();
     check('다시 시작하면 처음 모습', r.n === init.pieces && r.b === 0, `조각 ${r.n}(처음 ${init.pieces}), 부서짐 ${r.b}`);
+
+    // 이야기 모드: 1일차 봉쇄 → 탈출하면 잠과 뉴스 → 2일차 아지트 → 작업대·잠 → 3일차
+    {
+      const tp = (x, z) => page.evaluate(([x, z]) => { const g = __game, y = g.surfaceY(x, z) + 1.2; g.player.body.setTranslation({ x, y, z }, true); g.player.body.setNextKinematicTranslation({ x, y, z }); g.player.np = null; }, [x, z]);
+      const d1 = await page.evaluate(() => { const g = __game; g.story.start(true); return { day: g.story.day, foes: g.enemies.alive(), armed: g.story.armed, gun: g.gunReady() }; });
+      check('이야기: 1일차 봉쇄, 맨손', d1.day === 1 && d1.foes >= 6 && !d1.armed && !d1.gun, JSON.stringify(d1));
+      const away = await page.evaluate(() => { const g = __game, s = g.plan.start, a = Math.atan2(-s.z, -s.x); return [s.x + Math.cos(a) * 190, s.z + Math.sin(a) * 190]; });
+      await tp(...away);
+      await page.waitForFunction(() => __game.story.overlay === 'news', null, { timeout: 20000 }).catch(() => {});
+      const n1 = await page.evaluate(() => ({ ov: __game.story.overlay, day: __game.story.day, head: document.querySelector('#news h3')?.textContent }));
+      check('이야기: 봉쇄를 벗어나면 밤과 뉴스', n1.ov === 'news' && n1.day === 2, JSON.stringify(n1));
+      await page.click('#news .btn');
+      await sleep(500);
+      const hide = await page.evaluate(() => { const h = __game.story.sites.hide; return [h.x, h.z]; });
+      await tp(hide[0] + 1, hide[1]);
+      await sleep(800);
+      await page.keyboard.press('KeyF');
+      await sleep(400);
+      const h2 = await page.evaluate(() => ({ ov: __game.story.overlay, loose: __game.gp.kit.loose['5.56'] || 0 }));
+      check('이야기: 2일차 아지트(무진의 탄 상자)', h2.ov === 'hideout' && h2.loose > 0, JSON.stringify(h2));
+      await page.keyboard.press('Tab'); await sleep(300);
+      const bo = await page.evaluate(() => __game.bench.isOpen);
+      await page.keyboard.press('Escape'); await sleep(300);
+      const back = await page.evaluate(() => __game.story.overlay);
+      check('이야기: 아지트 작업대 열고 닫기', bo && back === 'hideout', `bench ${bo}, 돌아옴 ${back}`);
+      await page.evaluate(() => [...document.querySelectorAll('#hideout .btn')].find(b => b.textContent.includes('잠자기')).click());
+      await sleep(300);
+      await page.click('#news .btn');
+      await sleep(500);
+      const d3 = await page.evaluate(() => { const g = __game; return { day: g.story.day, t: !!g.story.target(), ex: g.story.allows('explode'), wave: g.story.allows('wave') }; });
+      check('이야기: 3일차(폭발 풀림, 장풍은 아직)', d3.day === 3 && d3.t && d3.ex && !d3.wave, JSON.stringify(d3));
+      await page.evaluate(() => { __game.story.stop(); localStorage.clear(); });
+    }
 
     if (SHOT) await page.screenshot({ path: SHOT });
     // 웹캠 경로: 크롬의 가짜 카메라(손이 없는 시험 화면)로 인식 모델 로딩, 카메라 프레임마다 인식, 측정판을 확인한다

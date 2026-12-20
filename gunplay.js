@@ -77,13 +77,25 @@ export function makeGunplay(ctx) {
   }
   root.traverse(o => { if (o.isMesh) o.frustumCulled = false; });
 
-  function reset() {
-    gun = makeGun(spec, makeMag(spec.cal, spec.cap, spec.cap));
-    kit = makeKit();
-    for (const n of [30, 30, 30, 12, 7]) stowMag(kit, makeMag(spec.cal, spec.cap, n));
-    // 자유 모드: 빼앗은 셈 치고 부착물을 하나씩 준다(이야기 모드에서는 군인·요원에게서 얻는다)
-    kit.parts = Object.fromEntries(Object.keys(ATTACH).map(k => [k, 1]));
-    build = emptyBuild(); restat();
+  // story: 이야기 모드는 빈손으로 시작한다(총은 군인에게서 빼앗는다). save: snapshot()으로 뜬 것
+  function reset(o = {}) {
+    if (o.save) {
+      const S = o.save, cp = m => m && makeMag(m.cal, m.cap, m.rounds);
+      gun = makeGun(spec, cp(S.mag)); gun.state.chambered = !!S.chambered; gun.state.mode = S.mode || gun.state.mode;
+      kit = makeKit(); for (const m of S.mags || []) stowMag(kit, cp(m));
+      kit.loose = { ...(S.loose || {}) }; kit.parts = { ...(S.parts || {}) };
+      build = { ...emptyBuild(), ...(S.build || {}) };
+    } else if (o.story) {
+      gun = makeGun(spec, null); kit = makeKit(); build = emptyBuild();
+    } else {
+      gun = makeGun(spec, makeMag(spec.cal, spec.cap, spec.cap));
+      kit = makeKit();
+      for (const n of [30, 30, 30, 12, 7]) stowMag(kit, makeMag(spec.cal, spec.cap, n));
+      // 자유 모드: 빼앗은 셈 치고 부착물을 하나씩 준다(이야기 모드에서는 군인·요원에게서 얻는다)
+      kit.parts = Object.fromEntries(Object.keys(ATTACH).map(k => [k, 1]));
+      build = emptyBuild();
+    }
+    restat();
     bullets.length = 0; anim = null; adsWant = false; ads = 0; filling = false;
     for (const s of Object.values(kick)) { s.v = s.vel = 0; }
   }
@@ -167,6 +179,10 @@ export function makeGunplay(ctx) {
     // 아지트에서: 낱알 한 발 결합
     loadOne() { return loadOne(kit, spec.cal); },
     loot(from) { return loot(kit, from); },
+    snapshot() {
+      const m = x => x && { cal: x.cal, cap: x.cap, rounds: x.rounds }, s = gun.state;
+      return { mag: m(s.mag), chambered: s.chambered, mode: s.mode, mags: kit.mags.map(m), loose: { ...kit.loose }, parts: { ...kit.parts }, build: { ...build } };
+    },
     hudText() {
       const s = gun.state, r = roundsOf(kit, spec.cal);
       const spare = kit.mags.filter(m => m.cal === spec.cal);

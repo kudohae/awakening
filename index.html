@@ -96,6 +96,11 @@ body.title .hud,body.title #cross{display:none!important}
 #logo{font:120px/0.9 var(--title);margin:0;letter-spacing:.02em;background:linear-gradient(180deg,#fff 30%,#9ff6e4);-webkit-background-clip:text;background-clip:text;color:transparent;filter:drop-shadow(0 0 28px rgba(89,240,208,.35))}
 #sub{font:14px/1 var(--title);letter-spacing:.55em;color:var(--magic);margin:6px 0 18px 4px}
 #tag{color:#c9d4dc;margin:0 0 26px;font-size:16px}
+#modes{display:flex;gap:6px;margin:0 0 8px}
+#modes button{font:15px/1 var(--title);letter-spacing:.08em;color:#c9d4dc;background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.15);padding:8px 16px;cursor:pointer}
+#modes button.on{color:#062a22;background:var(--magic);border-color:var(--magic)}
+#storyInfo{min-height:20px;margin:0 0 14px;color:#c9d4dc;font-size:13px}
+#storyInfo a{color:var(--magic);margin-left:6px}
 #status{min-height:44px;margin-top:10px;color:var(--magic);font-size:14px}
 #status .bar{height:3px;background:rgba(255,255,255,.12);margin-top:8px;overflow:hidden}
 #status .bar i{display:block;height:100%;width:30%;background:var(--magic);animation:load 1.2s infinite ease-in-out}
@@ -202,6 +207,8 @@ body.multi #newCity,body.multi #multi,body.multi #newCity2,body.multi #retry2{di
     <h1 id="logo">각성</h1>
     <div id="sub">AWAKENING</div>
     <p id="tag">어느 날 아침 눈을 떴더니, 손짓 한 번에 도시가 갈라졌다.<br>바다 한가운데 떠 있는 이 섬에서.</p>
+    <div id="modes"><button data-m="story">이야기</button><button data-m="free">자유</button></div>
+    <div id="storyInfo"></div>
     <div id="menu">
       <button class="btn primary" id="go">깨어나기 <small>웹캠 켜기</small></button>
       <button class="btn" id="nocam">웹캠 없이 걷기 <small>키보드 시험</small></button>
@@ -280,6 +287,6 @@ body.multi #newCity,body.multi #multi,body.multi #newCity2,body.multi #retry2{di
     </div>
   </div>
 </div>
-<script type="module" src="main.js?v=21"></script>
+<script type="module" src="main.js?v=22"></script>
 </body>
 </html>
