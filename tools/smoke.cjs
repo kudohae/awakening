@@ -27,7 +27,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     page.on('console', m => { if (m.type() === 'error') errors.push('console: ' + m.text()); });
 
     const t0 = Date.now();
-    await page.goto(`http://127.0.0.1:${PORT}/index.html?seed=${SEED}`);
+    await page.goto(`http://127.0.0.1:${PORT}/index.html?seed=${SEED}&peace`);
     await page.waitForFunction(() => window.__game && window.__game.pieces && window.__game.pieces.length > 0, null, { timeout: 90000 });
     const init = await page.evaluate(() => ({ pieces: __game.pieces.length, bodies: __game.world.bodies.len(), cars: __game.cars.length }));
     check('섬 생성', init.pieces > 100, `조각 ${init.pieces}, 물리 몸체 ${init.bodies}, 차 ${init.cars}, ${((Date.now() - t0) / 1000).toFixed(1)}초`);
@@ -184,10 +184,78 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
       check('총: 쏜 탄이 건물에 맞는다', g.fired === 1 && g.hits === 1 && g.mag === 28, `대상 거리 ${d == null ? '없음' : d.toFixed(1) + 'm'}, 맞은 거리 ${last ? last.dist.toFixed(1) + 'm' : '-'}${last && last.P ? '(조각)' : ''}, 탄창 ${g.mag}`);
       await page.keyboard.press('KeyR'); await idle();
       g = await G();
-      check('총: R로 탄창 빼면 주머니에(남은 탄 그대로)', g.mag === null && g.ch && g.spare.includes(28) && g.spare.length === 4, `예비 ${g.spare.join(',')}`);
+      check('총: R로 탄창 빼면 주머니에(남은 탄 그대로)', g.mag === null && g.ch && g.spare.includes(28) && g.spare.length === 6, `예비 ${g.spare.join(',')}`);
       await page.keyboard.press('KeyT'); await idle();
       g = await G();
-      check('총: T로 가장 많이 찬 탄창 넣기', g.mag === 30 && g.spare.length === 3, `탄창 ${g.mag}, 예비 ${g.spare.join(',')} · ${g.hud}`);
+      check('총: T로 가장 많이 찬 탄창 넣기', g.mag === 30 && g.spare.length === 5, `탄창 ${g.mag}, 예비 ${g.spare.join(',')} · ${g.hud}`);
+      // 탄 옮기기(G 누르고 있기): 덜 찬 탄창에서 많이 찬 탄창으로 한 발씩
+      const before = await page.evaluate(() => __game.gp.kit.mags.map(m => m.rounds).join(','));
+      await page.keyboard.down('KeyG');
+      await page.waitForFunction(b => __game.gp.kit.mags.map(m => m.rounds).join(',') !== b, before, { timeout: 30000 }).catch(() => {});
+      await page.keyboard.up('KeyG');
+      const after = await page.evaluate(() => ({ m: __game.gp.kit.mags.map(m => m.rounds).join(','), f: __game.gp.filling }));
+      check('총: G로 탄 옮기기', after.m !== before && !after.f, `${before} → ${after.m}`);
+      // 작업대: 부착물 달기
+      await page.keyboard.press('Tab');
+      const bench = await page.evaluate(() => { const g = __game; const open = g.bench.isOpen; g.gp.fit('top1', 'scope4'); g.gp.fit('muzzle', 'suppressor'); const st = g.gp.st; g.bench.close(); return { open, zoom: st.zoom, loud: st.loud, ready: g.gunReady() }; });
+      check('작업대: 열고 부착물 달기', bench.open && bench.zoom === 4 && bench.loud < 0.5 && bench.ready, JSON.stringify(bench));
+      // 앉기와 발차기
+      const cr = await page.evaluate(async () => { const g = __game; g.keys.clear(); const y0 = g.camera.position.y; document.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyC' })); dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyC' })); return { c: g.player.crouch, y0 }; });
+      await page.waitForFunction(() => __game.player.eye < 0.2, null, { timeout: 20000 }).catch(() => {});
+      const eye = await page.evaluate(() => __game.player.eye);
+      check('앉기(C)', cr.c && eye < 0.2, `눈높이 ${eye.toFixed(2)}`);
+      await page.keyboard.press('KeyC');
+      const hp = await page.evaluate(() => { __game.hurt(30, '시험'); return __game.player.hp; });
+      check('체력: 다치면 줄어든다', hp === 70, `체력 ${hp}`);
+    }
+
+    // 적: 출동, 사격 주고받기, 마법, 뒤지기
+    {
+      await fresh();
+      const d1 = await page.evaluate(() => { const g = __game; g.dispatch(3, 'soldier'); return { n: g.enemies.list.length, truck: g.pieces.some(p => p.loot) }; });
+      check('적: 군 출동(트럭 + 병력)', d1.n === 3 && d1.truck, JSON.stringify(d1));
+      // 눈앞 9m에 군인을 세우고 쏜다
+      const put = (dist, kind = 'soldier', state) => page.evaluate(([dist, kind, state]) => {
+        const g = __game; g.enemies.clear();
+        const t = g.player.body.translation(), yaw = Math.atan2(0, -1), fx = -Math.sin(g.camera.rotation.y), fz = -Math.cos(g.camera.rotation.y);
+        const x = t.x + fx * dist, z = t.z + fz * dist, y = g.surfaceY(x, z);
+        const e = g.enemies.spawn(kind, new g.V3(x, y, z), {});
+        e.yaw = Math.atan2(fx, fz);
+        if (state) { e.state = state; e.aware = 1; e.last = new g.V3(t.x, t.y - 0.85, t.z); e.seenAt = performance.now(); }
+        const eye = g.camera.position, chest = new g.V3(x, y + 1.25, z);
+        g.look(Math.atan2(-(chest.x - eye.x), -(chest.z - eye.z)), Math.atan2(chest.y - eye.y, Math.hypot(chest.x - eye.x, chest.z - eye.z)));
+        return { free: true };
+      }, [dist, kind, state]);
+      // 탁 트인 쪽을 본다: 가장 먼 바닥이 보이는 방향
+      await page.evaluate(() => { const g = __game; const t = g.player.body.translation(); let best = 0, by = 0; for (let k = 0; k < 24; k++) { const a = k / 24 * Math.PI * 2; g.look(a, 0); g.camera.rotation.set(0, a, 0); g.camera.updateMatrixWorld(); const r = new g.THREE.Raycaster(g.camera.position.clone(), new g.V3(-Math.sin(a), 0, -Math.cos(a))); const h = r.intersectObjects(g.pieces.map(p => p.mesh), false)[0]; const d = h ? h.distance : 999; if (d > best) { best = d; by = a; } } g.look(by, 0); });
+      await sleep(400);
+      await put(9);
+      await page.keyboard.press('KeyV');
+      await page.waitForFunction(() => __game.gp.clock >= __game.gp.gun.state.busy, null, { timeout: 30000 });
+      for (let i = 0; i < 4; i++) {
+        // 느린 헤드리스에서는 프레임 사이에 적이 움직이므로, 쏘는 순간 카메라를 가슴에 직접 맞춘다
+        await page.evaluate(() => { const g = __game, e = g.enemies.list[0]; if (e && !e.dead) { g.camera.lookAt(e.pos.x, e.pos.y + 1.1, e.pos.z); g.camera.updateMatrixWorld(); } g.gp.press(); g.gp.release(); });
+        await page.waitForFunction(n => __game.gp.stats.fired > n && __game.gp.bullets.length === 0, i, { timeout: 15000 }).catch(() => {});
+      }
+      const shot = await page.evaluate(() => { const e = __game.enemies.list[0]; return { hp: e.hp, dead: e.dead, state: e.state }; });
+      check('적: 총에 맞으면 다치고 쓰러진다', shot.hp < 100, JSON.stringify(shot));
+      // 싸우는 군인은 나를 쏜다
+      await page.evaluate(() => { __game.player.hp = 100; });
+      await put(12, 'soldier', 'combat');
+      await page.waitForFunction(() => __game.player.hp < 100 || __game.player.dead, null, { timeout: 60000 }).catch(() => {});
+      const hp = await page.evaluate(() => __game.player.hp);
+      check('적: 나를 쏜다', hp < 100, `체력 ${Math.round(hp)}`);
+      // 마법(재)을 사람에게
+      await page.evaluate(() => { __game.player.hp = 100; });
+      await put(8);
+      await page.keyboard.press('Digit6');
+      await page.waitForFunction(() => __game.enemies.list[0]?.dead, null, { timeout: 10000 }).catch(() => {});
+      const ash = await page.evaluate(() => { const e = __game.enemies.list[0]; return { dead: e.dead, how: e.how }; });
+      check('적: 재 마법', ash.dead && ash.how === 'ash', JSON.stringify(ash));
+      // 시체 뒤지기
+      await put(1.2);
+      const lo = await page.evaluate(() => { const g = __game, e = g.enemies.list[0]; g.enemies.kill(e, 'shot'); const n0 = g.gp.kit.mags.length; g.lootHere(); return { n0, n1: g.gp.kit.mags.length, looted: e.looted }; });
+      check('적: 시체에서 덜 찬 탄창 줍기', lo.looted && lo.n1 > lo.n0, JSON.stringify(lo));
     }
 
     // 몇 초 더 돌려서 물리가 터지지 않는지 본다

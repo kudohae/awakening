@@ -440,9 +440,9 @@ export function drone(on) {
 
 // ---------- 총 ----------
 // 사격: 짧은 파열음(crack) + 몸통 울림(thump) + 기계음 + 바깥으로 퍼지는 꼬리
-export function shot(indoor = false) {
+export function shot(indoor = false, loud = 1) {
   if (!ok()) return;
-  const t = ctx.currentTime, o = out(0, 1, t);
+  const t = ctx.currentTime, o = out(0, Math.min(1.3, loud), t);
   noise(t, { type: 'highpass', f0: 2600, q: 0.6, g: 1.2, a: 0.001, d: 0.035, out: o });
   noise(t, { type: 'lowpass', f0: 2400, f1: 140, g: 1.3, a: 0.002, d: 0.22, out: o, brown: true });
   tone(t, { f0: 150, f1: 48, g: 1, a: 0.002, d: 0.16, out: o });
@@ -493,4 +493,21 @@ export function hit(pos, metal = false) {
   const o = out(p.pan, p.g * 0.8, t);
   if (metal) { tone(t, { f0: rnd(1800, 2600), g: 0.12, d: 0.2, out: o }); clack(t, o, 3000, 0.3, 0.02); }
   else { noise(t, { type: 'bandpass', f0: rnd(900, 1500), q: 1.2, g: 0.35, d: 0.05, out: o }); grains(t + 0.01, o, 4, 0.12, 1500, 4000, 0.15); }
+}
+
+// 멀리서 들리는 총성(적). 거리에 따라 작아지고 고음이 깎인다
+export function shotFar(pos, loud = 1) {
+  if (!ok()) return;
+  const t = ctx.currentTime, p = place(pos, 30);
+  if (p.g < 0.02) return;
+  const o = out(p.pan, Math.min(1, p.g * loud), t), far = clamp(p.d / 150, 0, 1);
+  noise(t, { type: 'highpass', f0: 2400 - 1600 * far, q: 0.6, g: 0.9 * (1 - far * 0.7), a: 0.001, d: 0.03, out: o });
+  noise(t, { type: 'lowpass', f0: 1800 - 1000 * far, f1: 120, g: 1.1, a: 0.003, d: 0.25 + far * 0.6, out: o, brown: true });
+  tone(t, { f0: 130, f1: 45, g: 0.6, a: 0.003, d: 0.15, out: o });
+}
+// 귀 옆을 스치는 탄
+export function whiz(pos) {
+  if (!ok()) return;
+  const t = ctx.currentTime, p = place(pos, 8), o = out(p.pan, p.g * 0.7, t);
+  noise(t, { type: 'bandpass', f0: 3500, f1: 1800, q: 6, g: 0.5, a: 0.01, d: 0.12, out: o });
 }

@@ -1,6 +1,6 @@
 // 총 규칙 점검: node tools/gun-test.mjs
 import assert from 'node:assert/strict';
-import { SPECS, makeGun, makeMag, makeKit, takeMag, stowMag, loadOne, loot, roundsOf, recoil, Spring, stepBullet, feel } from '../gun.js';
+import { SPECS, makeGun, makeMag, makeKit, takeMag, stowMag, loadOne, loot, roundsOf, recoil, Spring, stepBullet, feel, transferOne, emptyBuild, fit, gunStats, enemyDrop } from '../gun.js';
 
 const R = SPECS.rifle;
 let pass = 0;
@@ -112,7 +112,7 @@ test('주머니: 가장 많이 찬 탄창부터 꺼낸다, 6개까지', () => {
   assert.equal(takeMag(k, '9mm').rounds, 15);
   assert.equal(takeMag(k, '9mm'), null);
   for (let i = 0; i < 10; i++) stowMag(k, makeMag('5.56', 30, 0));
-  assert.equal(k.mags.length, 6);
+  assert.equal(k.mags.length, 8);
 });
 
 test('아지트 장전: 낱알을 한 발씩, 덜 찬 것 중 많이 찬 탄창부터', () => {
@@ -167,6 +167,46 @@ test('탄창 무게 짐작', () => {
   assert.equal(feel(makeMag('5.56', 30, 30)), '가득');
   assert.equal(feel(makeMag('5.56', 30, 0)), '빔');
   assert.equal(feel(null), '없음');
+});
+
+test('탄 옮기기: 낱알 먼저, 다음은 덜 찬 탄창에서 많이 찬 탄창으로', () => {
+  const k = makeKit();
+  stowMag(k, makeMag('5.56', 30, 12)); stowMag(k, makeMag('5.56', 30, 7)); stowMag(k, makeMag('5.56', 30, 20));
+  k.loose['5.56'] = 2;
+  assert.equal(transferOne(k, '5.56').from, 'loose');
+  transferOne(k, '5.56');
+  assert.deepEqual(k.mags.map(m => m.rounds), [12, 7, 22]);
+  let n = 0;
+  while (transferOne(k, '5.56')) n++;
+  assert.deepEqual(k.mags.map(m => m.rounds).sort((a, b) => a - b), [0, 11, 30]);
+  assert.equal(roundsOf(k, '5.56').inMags, 41);
+});
+
+test('부착물: 레일엔 무엇이든, 맞지 않는 칸은 거절, 효과는 곱으로', () => {
+  const k = makeKit(), b = emptyBuild();
+  k.parts = { scope4: 1, reddot: 1, grip: 2, suppressor: 1 };
+  assert.ok(fit(k, b, 'top1', 'scope4'));
+  assert.ok(fit(k, b, 'under', 'grip'));
+  assert.ok(fit(k, b, 'left', 'grip'));
+  assert.equal(fit(k, b, 'right', 'grip'), false, '주머니에 없으면 못 단다');
+  assert.equal(fit(k, b, 'stock', 'reddot'), false, '레일 부착물은 개머리에 못 단다');
+  assert.ok(fit(k, b, 'muzzle', 'suppressor'));
+  const st = gunStats(b);
+  assert.equal(st.zoom, 4);
+  assert.ok(Math.abs(st.kick - 0.82 * 0.82 * 0.92) < 1e-9);
+  assert.equal(st.flash, 0);
+  assert.ok(fit(k, b, 'top1', null));
+  assert.equal(k.parts.scope4, 1, '뗀 것은 주머니로');
+  assert.equal(gunStats(b).zoom, 1);
+});
+
+test('군인은 덜 찬 탄창만 준다', () => {
+  let s = 7; const rand = () => ((s = (s * 16807) % 2147483647) / 2147483647);
+  for (let i = 0; i < 50; i++) {
+    const d = enemyDrop(rand, 'soldier');
+    assert.ok(d.mags.length >= 1 && d.mags.every(m => m.rounds < 30));
+    assert.equal(d.loose, undefined);
+  }
 });
 
 console.log(`\n${pass}개 통과`);

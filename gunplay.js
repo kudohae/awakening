@@ -1,16 +1,17 @@
 // 총을 들고 쏘는 쪽: 손에 든 총(임시 모형), 조작 동작, 화면 반동, 날아가는 탄, 표시줄.
 // 규칙은 gun.js가 정한다. 여기서는 사건(쐈다, 딸깍, 탄창 빠짐…)을 보고 그리고 소리 낸다.
 import * as THREE from 'three';
-import { SPECS, TUNING, makeGun, makeMag, makeKit, takeMag, stowMag, loadOne, loot, roundsOf, recoil, Spring, stepBullet, feel } from './gun.js';
+import { SPECS, TUNING, ATTACH, SLOTS, makeGun, makeMag, makeKit, takeMag, stowMag, loadOne, loot, roundsOf, recoil, Spring, stepBullet, feel, transferOne, emptyBuild, fit, gunStats } from './gun.js';
 
 const DEG = Math.PI / 180;
 const MODE_NAMES = { safe: '안전', semi: '단발', auto: '연발' };
 
-// ctx: { renderer, camera, sfx, seed, targets() → 맞을 수 있는 메시들, onHit(hit, vel), aim(dPitch, dYaw), toast(msg), hud(text), mirror() }
+// ctx: { camera, sfx, seed, targets() → 맞을 수 있는 메시들, onHit(hit, vel), aim(dPitch, dYaw), toast(msg), hud(text), still() → 제자리인가, scope(on) }
 export function makeGunplay(ctx) {
   const spec = SPECS.rifle;
   let gun, kit;
   let clock = 0, ads = 0, adsWant = false, shown = 0, flash = 0, anim = null, hintAt = -9;
+  let build = emptyBuild(), st = gunStats(build), filling = false, fillT = 0, scoped = false;
   const bullets = [];
   const stats = { fired: 0, hits: 0, last: null };
   const kick = { pitch: new Spring(), yaw: new Spring(), back: new Spring(), roll: new Spring(), punch: new Spring() };
@@ -42,13 +43,48 @@ export function makeGunplay(ctx) {
   const flashMat = new THREE.SpriteMaterial({ color: 0xffd08a, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false });
   const muzzle = new THREE.Sprite(flashMat); muzzle.position.set(0, 0.004, -0.66); muzzle.scale.set(0.16, 0.16, 1); rig.add(muzzle);
   const HIP = new THREE.Vector3(0.14, -0.16, -0.42), ADS = new THREE.Vector3(0, -0.06, -0.2), DOWN = new THREE.Vector3(0.1, -0.45, -0.3);
+  // 부착물 모형: 칸마다 자리와 방향(옆 레일에 단 것은 옆으로 튀어나온다)
+  const attachG = new THREE.Group(); rig.add(attachG);
+  const SLOT_AT = { muzzle: [0, 0.004, -0.62, 0], top1: [0, 0.047, -0.14, 0], top2: [0, 0.047, 0.02, 0], left: [-0.028, 0, -0.27, Math.PI / 2], right: [0.028, 0, -0.27, -Math.PI / 2], under: [0, -0.03, -0.27, Math.PI], stock: [0, -0.012, 0.36, 0] };
+  const red = new THREE.MeshStandardMaterial({ color: 0x551111, emissive: 0xff2222, emissiveIntensity: 0.6 });
+  const glass = new THREE.MeshStandardMaterial({ color: 0x223344, roughness: 0.1, metalness: 0.6 });
+  const cyl = (r, l, m, x, y, z, parent) => { const c = new THREE.Mesh(new THREE.CylinderGeometry(r, r, l, 12), m); c.rotation.x = Math.PI / 2; c.position.set(x, y, z); parent.add(c); return c; };
+  const MODEL = {
+    suppressor: g => cyl(0.02, 0.17, poly, 0, 0, -0.085, g),
+    compensator: g => box(0.03, 0.03, 0.055, body, 0, 0, -0.03, g),
+    reddot: g => { box(0.026, 0.012, 0.05, body, 0, 0.006, 0, g); box(0.03, 0.03, 0.012, body, 0, 0.026, -0.02, g); box(0.022, 0.022, 0.004, glass, 0, 0.026, -0.013, g); },
+    scope4: g => { box(0.02, 0.016, 0.06, body, 0, 0.008, 0, g); cyl(0.017, 0.2, body, 0, 0.033, 0, g); cyl(0.023, 0.04, body, 0, 0.033, -0.1, g); cyl(0.021, 0.035, body, 0, 0.033, 0.09, g); },
+    grip: g => { const b = box(0.026, 0.075, 0.03, poly, 0, 0.04, 0, g); b.rotation.x = 0.1; },
+    laser: g => { box(0.022, 0.022, 0.06, poly, 0, 0.015, 0, g); box(0.006, 0.006, 0.002, red, 0, 0.015, -0.031, g); },
+    light: g => cyl(0.014, 0.075, body, 0, 0.016, 0, g),
+    stock: g => box(0.045, 0.085, 0.13, poly, 0, -0.005, 0, g),
+  };
+  function restat() {
+    st = gunStats(build);
+    for (const c of [...attachG.children]) attachG.remove(c);
+    for (const sl of SLOTS) {
+      const id = build[sl.id];
+      if (!id) continue;
+      const [x, y, z, rz] = SLOT_AT[sl.id], g = new THREE.Group();
+      g.position.set(x, y, z); g.rotation.z = rz;
+      MODEL[id]?.(g);
+      attachG.add(g);
+    }
+    // 위 레일 조준경이 있으면 그만큼 눈을 높인다
+    const optic = ['top1', 'top2'].some(k => ATTACH[build[k]]?.zoom);
+    ADS.y = optic ? -0.093 : -0.06;
+    root.traverse(o => { if (o.isMesh) o.frustumCulled = false; });
+  }
   root.traverse(o => { if (o.isMesh) o.frustumCulled = false; });
 
   function reset() {
     gun = makeGun(spec, makeMag(spec.cal, spec.cap, spec.cap));
     kit = makeKit();
-    for (let i = 0; i < 3; i++) stowMag(kit, makeMag(spec.cal, spec.cap, spec.cap));
-    bullets.length = 0; anim = null; adsWant = false; ads = 0;
+    for (const n of [30, 30, 30, 12, 7]) stowMag(kit, makeMag(spec.cal, spec.cap, n));
+    // 자유 모드: 빼앗은 셈 치고 부착물을 하나씩 준다(이야기 모드에서는 군인·요원에게서 얻는다)
+    kit.parts = Object.fromEntries(Object.keys(ATTACH).map(k => [k, 1]));
+    build = emptyBuild(); restat();
+    bullets.length = 0; anim = null; adsWant = false; ads = 0; filling = false;
     for (const s of Object.values(kick)) { s.v = s.vel = 0; }
   }
   reset();
@@ -58,23 +94,25 @@ export function makeGunplay(ctx) {
 
   // ---------- 사건 → 화면과 소리 ----------
   function shoot(e) {
-    const r = recoil(ctx.seed, e.shot);
-    const spread = (1 - ads) * 1.2 * DEG;   // 허리 사격은 덜 정확하다
+    const r = recoil(ctx.seed, e.shot, TUNING.aimPitch * st.kick, TUNING.aimJitter * st.kick, TUNING.aimYaw * st.kick);
+    const spread = (1 - ads) * 1.2 * st.hip * DEG;   // 허리 사격은 덜 정확하다
     ctx.aim(r.pitch * DEG, -r.yaw * DEG);
     const dir = new THREE.Vector3(0, 0, -1)
       .applyEuler(new THREE.Euler((Math.random() - 0.5) * spread, (Math.random() - 0.5) * spread, 0))
       .applyQuaternion(ctx.camera.quaternion);
     const p = ctx.camera.position;
-    bullets.push({ p: [p.x, p.y, p.z], v: [dir.x * spec.v0, dir.y * spec.v0, dir.z * spec.v0], age: 0, dist: 0 });
+    const v0 = spec.v0 * st.v0;
+    bullets.push({ p: [p.x, p.y, p.z], v: [dir.x * v0, dir.y * v0, dir.z * v0], age: 0, dist: 0 });
     stats.fired++;
-    const k = 1 - ads * 0.55;
+    const k = (1 - ads * 0.55) * st.kick;
     kick.pitch.kick(TUNING.kickPitch * 30 * k);
     kick.yaw.kick((Math.random() - 0.5) * 2 * TUNING.kickYaw * 30 * k);
-    kick.back.kick(TUNING.kickBack * 30);
+    kick.back.kick(TUNING.kickBack * 30 * st.kick);
     kick.roll.kick((Math.random() - 0.5) * 40);
     kick.punch.kick(TUNING.fovPunch * 20);
-    flash = 0.05;
-    ctx.sfx.shot?.();
+    flash = st.flash ? 0.05 : 0;
+    ctx.sfx.shot?.(false, st.loud);
+    ctx.noise?.(ctx.camera.position.clone(), 140 * st.loud);
   }
   function handle_(e) {
     switch (e.type) {
@@ -96,10 +134,15 @@ export function makeGunplay(ctx) {
 
   // ---------- 조작 ----------
   const api = {
-    get gun() { return gun; }, get kit() { return kit; }, stats, bullets,
+    get gun() { return gun; }, get kit() { return kit; }, get build() { return build; }, get st() { return st; }, stats, bullets,
+    get filling() { return filling; },
+    fit(slot, id) { const ok = fit(kit, build, slot, id); if (ok) restat(); return ok; },
+    // 탄 옮기기(G를 누르고 있는 동안). 움직이거나 쏘면 멈춘다
+    fill(on) { filling = on; fillT = 0; if (on) gun.release(); },
+    transferOne() { return transferOne(kit, spec.cal); },
     get clock() { return clock; },
     reset,
-    press() { gun.press(clock); },
+    press() { if (!filling) gun.press(clock); },
     release() { gun.release(); },
     aim(on) { adsWant = on; },
     // R: 탄창 빼기(주머니에 넣는다), T: 가장 많이 찬 예비 탄창 넣기, V: 장전손잡이, B: 조정간
@@ -127,6 +170,7 @@ export function makeGunplay(ctx) {
     hudText() {
       const s = gun.state, r = roundsOf(kit, spec.cal);
       const spare = kit.mags.filter(m => m.cal === spec.cal);
+      if (filling) return `탄 옮기는 중… (G를 떼면 멈춤)  |  예비 탄창 ${spare.map(m => feel(m)).join(', ')}${r.loose ? ` · 낱알 ${r.loose}` : ''}`;
       return `${spec.name} · ${MODE_NAMES[s.mode]}  |  탄창 ${s.mag ? feel(s.mag) : '없음'} · 약실 ${s.chambered ? '●' : '○'}${s.locked ? ' · 노리쇠 열림' : ''}  |  예비 탄창 ${spare.length}개(${spare.map(m => feel(m)).join(', ') || '-'})${r.loose ? ` · 낱알 ${r.loose}` : ''}`;
     },
     // dt: 실제 시간(초). active: 총을 들고 있을 때(이동 모드, 살아 있음)
@@ -135,8 +179,18 @@ export function makeGunplay(ctx) {
       if (!active) { gun.release(); adsWant = false; }
       gun.tick(clock);
       for (const e of gun.drain()) handle_(e);
-      shown += ((active ? 1 : 0) - shown) * Math.min(1, dt * 8);
-      ads += ((adsWant && active && !anim ? 1 : 0) - ads) * Math.min(1, dt * 12);
+      if (filling && active && ctx.still() && !anim) {
+        fillT += dt;
+        if (fillT >= 0.42) {
+          fillT = 0;
+          if (transferOne(kit, spec.cal)) ctx.sfx.clink?.();
+          else { filling = false; hint('옮길 탄이 없다 — 덜 찬 탄창이 하나뿐이거나 모두 가득'); }
+        }
+      } else fillT = 0;
+      ads += ((adsWant && active && !anim && !filling ? 1 : 0) - ads) * Math.min(1, dt * 12 / st.adsTime);
+      const nowScoped = st.zoom >= 3 && ads > 0.85;
+      if (nowScoped !== scoped) { scoped = nowScoped; ctx.scope?.(scoped); }
+      shown += ((active ? (filling ? 0.35 : scoped ? 0 : 1) : 0) - shown) * Math.min(1, dt * 8);
       for (const s of Object.values(kick)) s.step(dt);
       flash = Math.max(0, flash - dt);
       flyBullets(dt);
@@ -146,7 +200,7 @@ export function makeGunplay(ctx) {
     // 화면 반동(라디안)과 시야각 배율
     get viewPitch() { return kick.pitch.v * DEG; },
     get viewYaw() { return kick.yaw.v * DEG; },
-    get fovMul() { return 1 - 0.28 * ads; },
+    get fovMul() { return 1 + (1 / Math.max(1.25, st.zoom) - 1) * ads; },
     get fovPunch() { return kick.punch.v; },
     render(renderer) {
       if (shown < 0.02) return;

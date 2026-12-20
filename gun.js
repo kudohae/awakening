@@ -113,7 +113,7 @@ export function makeGun(spec, mag = null) {
 }
 
 // ---------- 몸에 지닌 것: 예비 탄창과 낱알 ----------
-export function makeKit(o = {}) { return { mags: [], loose: {}, maxMags: o.maxMags ?? 6 }; }
+export function makeKit(o = {}) { return { mags: [], loose: {}, parts: {}, maxMags: o.maxMags ?? 8 }; }
 
 // 같은 구경에서 가장 많이 찬 탄창을 꺼낸다(빈 것밖에 없으면 빈 것이라도)
 export function takeMag(kit, cal) {
@@ -145,6 +145,7 @@ export function loot(kit, from) {
     got.rounds[cal] = n;
   }
   for (const m of from.mags || []) (stowMag(kit, m) ? got.mags++ : left.push(m));
+  for (const [id, n] of Object.entries(from.parts || {})) kit.parts[id] = (kit.parts[id] || 0) + n;
   return { got, left };
 }
 export function roundsOf(kit, cal) {
@@ -193,4 +194,75 @@ export function stepBullet(b, dt, drag) {
   const nx = vx + (-drag * sp * vx) * dt, ny = vy + (-9.81 - drag * sp * vy) * dt, nz = vz + (-drag * sp * vz) * dt;
   const dx = nx * dt, dy = ny * dt, dz = nz * dt;
   return { p: [b.p[0] + dx, b.p[1] + dy, b.p[2] + dz], v: [nx, ny, nz], age: b.age + dt, dist: b.dist + Math.hypot(dx, dy, dz) };
+}
+
+// ---------- 탄 옮기기 ----------
+// 한 발씩: 낱알이 있으면 낱알부터, 없으면 가장 덜 찬 탄창에서 빼서 가장 많이 찬(덜 찬) 탄창에 넣는다.
+// 작업대에서도, 길에서 숨어서도 한다. 돌려주는 값: { from: 'loose' | 탄창, to: 탄창 } 또는 옮길 게 없으면 null
+export function transferOne(kit, cal) {
+  let to = null;
+  for (const m of kit.mags) if (m.cal === cal && m.rounds < m.cap && (!to || m.rounds > to.rounds)) to = m;
+  if (!to) return null;
+  if (kit.loose[cal] > 0) { kit.loose[cal]--; to.rounds++; return { from: 'loose', to }; }
+  let from = null;
+  for (const m of kit.mags) if (m !== to && m.cal === cal && m.rounds > 0 && m.rounds <= to.rounds && (!from || m.rounds < from.rounds)) from = m;
+  if (!from) return null;
+  from.rounds--; to.rounds++;
+  return { from, to };
+}
+
+// ---------- 부착물 ----------
+// 군인·요원에게서 빼앗은 것만 쓴다. 레일 칸에는 레일 부착물이면 무엇이든 달 수 있다(조준경 두 개, 손잡이 세 개도).
+// kick: 반동 배율, hip: 허리 사격 퍼짐 배율, loud: 소리 배율, zoom: 조준 배율(위 레일에서만), adsTime: 조준 드는 시간 배율
+export const ATTACH = {
+  suppressor: { name: '소음기', fits: 'muzzle', loud: 0.3, flash: 0, kick: 0.92, v0: 0.97 },
+  compensator: { name: '보정기', fits: 'muzzle', kick: 0.75, loud: 1.2 },
+  reddot: { name: '도트 조준경', fits: 'rail', zoom: 1.4 },
+  scope4: { name: '4배율 조준경', fits: 'rail', zoom: 4, adsTime: 1.6 },
+  grip: { name: '수직 손잡이', fits: 'rail', kick: 0.82, adsTime: 1.08 },
+  laser: { name: '레이저', fits: 'rail', hip: 0.5 },
+  light: { name: '전술 손전등', fits: 'rail', light: 1 },
+  stock: { name: '충격 흡수 개머리', fits: 'stock', kick: 0.8, adsTime: 1.1 },
+};
+export const SLOTS = [
+  { id: 'muzzle', name: '총구', fits: 'muzzle' }, { id: 'top1', name: '위 레일 앞', fits: 'rail', top: true }, { id: 'top2', name: '위 레일 뒤', fits: 'rail', top: true },
+  { id: 'left', name: '왼쪽 레일', fits: 'rail' }, { id: 'right', name: '오른쪽 레일', fits: 'rail' }, { id: 'under', name: '아래 레일', fits: 'rail' }, { id: 'stock', name: '개머리', fits: 'stock' },
+];
+export const emptyBuild = () => Object.fromEntries(SLOTS.map(s => [s.id, null]));
+export function gunStats(build) {
+  const st = { kick: 1, hip: 1, loud: 1, flash: 1, zoom: 1, adsTime: 1, v0: 1, light: 0 };
+  for (const s of SLOTS) {
+    const a = ATTACH[build[s.id]];
+    if (!a) continue;
+    for (const k of ['kick', 'hip', 'loud', 'adsTime', 'v0']) if (a[k] != null) st[k] *= a[k];
+    if (a.flash != null) st.flash = Math.min(st.flash, a.flash);
+    if (a.zoom && s.top) st.zoom = Math.max(st.zoom, a.zoom);
+    if (a.light) st.light += a.light;
+  }
+  st.kick = Math.max(0.35, st.kick); st.hip = Math.max(0.25, st.hip);
+  return st;
+}
+// 주머니(kit.parts: 이름 → 개수)에서 꺼내 끼운다. 원래 있던 것은 주머니로
+export function fit(kit, build, slot, id) {
+  const s = SLOTS.find(x => x.id === slot);
+  if (!s) return false;
+  if (id && (!ATTACH[id] || ATTACH[id].fits !== s.fits || !(kit.parts[id] > 0))) return false;
+  if (build[slot]) kit.parts[build[slot]] = (kit.parts[build[slot]] || 0) + 1;
+  build[slot] = id || null;
+  if (id) kit.parts[id]--;
+  return true;
+}
+
+// ---------- 얻는 곳 ----------
+// 군인·요원은 덜 찬 탄창을, 군용 차량은 낱알 상자를 준다. rand: () => [0,1)
+export function enemyDrop(rand, kind = 'soldier', spec = SPECS.rifle) {
+  const n = kind === 'agent' ? 1 + Math.floor(rand() * 3) : 1 + Math.floor(rand() * 2);
+  const mags = [];
+  for (let i = 0; i < n; i++) mags.push(makeMag(spec.cal, spec.cap, Math.floor(spec.cap * (0.1 + rand() * 0.75))));
+  const keys = Object.keys(ATTACH), parts = {};
+  if (rand() < (kind === 'agent' ? 0.5 : 0.2)) parts[keys[Math.floor(rand() * keys.length)]] = 1;
+  return { mags, parts };
+}
+export function crateDrop(rand, spec = SPECS.rifle) {
+  return { loose: { [spec.cal]: 60 + Math.floor(rand() * 90) }, mags: rand() < 0.5 ? [makeMag(spec.cal, spec.cap, 0)] : [] };
 }

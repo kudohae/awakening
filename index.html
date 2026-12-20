@@ -18,6 +18,7 @@ canvas#fx{position:fixed;inset:0;width:100%;height:100%;pointer-events:none}
 #water{display:none;background:linear-gradient(180deg,rgba(40,120,140,.55),rgba(5,30,45,.92))}
 body.underwater #water{display:block}
 #vignette{box-shadow:inset 0 0 0 0 rgba(89,240,208,0);transition:box-shadow .35s}
+body.hit #vignette{box-shadow:inset 0 0 160px 40px rgba(170,10,10,.6);transition:none}
 body.magic #vignette{box-shadow:inset 0 0 140px 10px rgba(89,240,208,.28)}
 #timeTint{opacity:0;transition:opacity .35s;background:radial-gradient(ellipse at center,rgba(120,90,255,0) 45%,rgba(120,90,255,.28) 100%)}
 body.t-slow #timeTint{opacity:.7}
@@ -54,6 +55,14 @@ body.t-stop #timechip{background:#e9efff;color:#1d2340}
 #camBox{position:relative;width:244px;height:183px;border-radius:6px;overflow:hidden;background:#05080b}
 #camBox video,#camBox canvas{position:absolute;inset:0;width:100%;height:100%}
 #camBox video{transform:scaleX(-1);opacity:.55;object-fit:cover}
+#hp{position:fixed;left:18px;bottom:18px;width:180px;height:7px;background:rgba(0,0,0,.45);border:1px solid rgba(255,255,255,.25)}
+#hp i{position:absolute;left:0;top:0;bottom:0;width:100%;background:#d8d2c4;transition:width .2s}
+#hp.low i{background:#d0453a}
+#scope{position:fixed;inset:0;display:none;pointer-events:none;background:radial-gradient(circle at center,transparent 0,transparent 33vh,#000 33.3vh);}
+#scope:after{content:'';position:absolute;left:50%;top:50%;width:40vh;height:40vh;margin:-20vh 0 0 -20vh;background:linear-gradient(#000,#000) center/1px 100% no-repeat,linear-gradient(#000,#000) center/100% 1px no-repeat}
+body.scoped #scope{display:block}
+body.scoped #cross{display:none}
+body.nohud #hp{display:none}
 #gunInfo{position:fixed;left:50%;bottom:14px;transform:translateX(-50%);font-size:13px;letter-spacing:.02em;color:#e8e2d6;text-shadow:0 1px 2px #000;white-space:nowrap;pointer-events:none}
 #handInfo,#headInfo,#visStats{font-size:12px;color:var(--dim);margin-top:6px}
 #cross{position:fixed;left:50%;top:50%;width:12px;height:12px;margin:-6px 0 0 -6px;border:2px solid rgba(255,255,255,.75);border-radius:50%;pointer-events:none}
@@ -176,6 +185,8 @@ body.multi #newCity,body.multi #multi,body.multi #newCity2,body.multi #retry2{di
   <div><span>좌클릭 · 우클릭</span><span>쏘기 · 조준</span></div>
   <div><span><kbd>R</kbd> · <kbd>T</kbd></span><span>탄창 빼기 · 넣기</span></div>
   <div><span><kbd>V</kbd> · <kbd>B</kbd></span><span>장전 · 조정간</span></div>
+  <div><span><kbd>G</kbd> 누르기 · <kbd>Tab</kbd></span><span>탄 옮기기 · 작업대</span></div>
+  <div><span><kbd>C</kbd> · <kbd>X</kbd> · <kbd>F</kbd></span><span>앉기 · 발차기 · 뒤지기</span></div>
   <div class="k"><kbd>`</kbd> 화면 정리 · <kbd>Esc</kbd> 메뉴</div>
 </div>
 <div id="feed" class="hud"><ol id="logList"></ol></div>
@@ -183,6 +194,8 @@ body.multi #newCity,body.multi #multi,body.multi #newCity2,body.multi #retry2{di
 <div id="bus" class="hud"></div>
 <div id="toast"></div>
 <div id="gunInfo" class="hud"></div>
+<div id="hp" class="hud"><i id="hpBar"></i></div>
+<div id="scope"></div>
 
 <div id="start" class="screen on">
   <div class="col">
@@ -237,7 +250,8 @@ body.multi #newCity,body.multi #multi,body.multi #newCity2,body.multi #retry2{di
       </div>
     </div>
     <div class="keys"><kbd>WASD</kbd> 걷기 · <kbd>Shift</kbd> 뛰기 · <kbd>Space</kbd> 점프 · 버스: 정거장에서 기다렸다 앞문으로 타고, 내릴 땐 <kbd>E</kbd> 하차벨 · <kbd>`</kbd> 화면 정리 · <kbd>F9</kbd> 웹캠 화면 ·<br>
-      총(손을 내렸을 때): 좌클릭 쏘기 · 우클릭 조준 · <kbd>R</kbd> 탄창 빼기 · <kbd>T</kbd> 탄창 넣기 · <kbd>V</kbd> 장전 · <kbd>B</kbd> 조정간 ·
+      총(손을 내렸을 때): 좌클릭 쏘기 · 우클릭 조준 · <kbd>R</kbd> 탄창 빼기 · <kbd>T</kbd> 탄창 넣기 · <kbd>V</kbd> 장전 · <kbd>B</kbd> 조정간 · <kbd>G</kbd>(누르고 있기) 탄 옮기기 · <kbd>Tab</kbd> 총기 작업대 ·<br>
+      <kbd>C</kbd> 앉기 · <kbd>X</kbd> 발차기 · <kbd>F</kbd> 시체·군용 트럭 뒤지기 · <kbd>J</kbd> 머리 시점 정면 다시 잡기 ·
       웹캠 없이 시험: <kbd>1</kbd>~<kbd>6</kbd> 마법</div>
     <button class="btn primary close" id="howtoClose">알겠다</button>
   </div>
@@ -266,6 +280,6 @@ body.multi #newCity,body.multi #multi,body.multi #newCity2,body.multi #retry2{di
     </div>
   </div>
 </div>
-<script type="module" src="main.js?v=19"></script>
+<script type="module" src="main.js?v=21"></script>
 </body>
 </html>
