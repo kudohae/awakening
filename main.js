@@ -3,7 +3,7 @@
 import * as THREE from 'three';
 import { ConvexHull } from 'three/addons/math/ConvexHull.js';
 import { loadKit, facadeMaterial, STYLES } from './kit.js';
-import * as sfx from './sfx.js?v=6';
+import * as sfx from './sfx.js?v=7';
 import { makeOpening } from './opening.js?v=5';
 import { makeCity, CELL, CURB, polyLen, pointAt, slicePoly, offsetPoly, inside } from './city.js';
 import { planBuses, DOOR_AHEAD } from './buses.js?v=3';
@@ -13,7 +13,7 @@ import { makeGunplay } from './gunplay.js?v=4';
 import { makeWorkbench } from './workbench.js?v=2';
 import { makeEnemies } from './enemies.js?v=4';
 import { makeStory } from './story.js?v=9';
-import { makeHideout } from './hideout.js';
+import { makeHideout } from './hideout.js?v=2';
 import { ATTACH, enemyDrop, crateDrop } from './gun.js';
 import { makeHands, classify, handScreen, toNdc, FIST, OPEN, INDEX, THUMB, MIDDLE, HORN, POSE_NAMES, CHARGE_MIN, CHARGE_FULL } from './gesture.js?v=2';
 import RAPIER from 'https://cdn.jsdelivr.net/npm/@dimforge/rapier3d-compat@0.14.0/rapier.es.js';
@@ -3439,7 +3439,7 @@ $('resume').addEventListener('click', () => { setPaused(false); lockMouse(); });
   }
   sfx.setVolume(settings.vol);
 }
-$('nocam').addEventListener('click', () => { $('handInfo').textContent = '웹캠 꺼짐'; enterGame(() => toast('웹캠 없이: 마법은 1~6 키, 총은 좌클릭')); });
+$('nocam').addEventListener('click', () => { $('handInfo').textContent = '웹캠 꺼짐'; document.body.classList.add('nocam'); enterGame(() => toast('웹캠 없이: 마법은 숫자 키(화면 가운데에), 총은 좌클릭')); });
 
 // ---------- 함께하기: 참여코드 넣기 ----------
 // 글자 칸을 쓰지 않고 누른 키를 직접 읽는다. 한글 입력 상태여도 영어 대문자로 들어간다
@@ -3752,7 +3752,8 @@ function audioFrame(now, dt) {
   let nb = player.aboard, nd = nb ? 0 : 70;
   if (!nb) for (const b of buses) { const d = b.o.distanceTo(camera.position); if (d < nd) { nd = d; nb = b; } }
   sfx.busEngine(nb && !opening.active && !onTitle() && !paused ? (nb === player.aboard ? 1 : 0.9 / (1 + nd / 9)) : 0, nb ? nb.speed : 0, nb && nb.o);
-  sfx.city(onTitle() ? 0.35 : opening.active ? 0 : 1);
+  sfx.city(onTitle() ? 0.35 : opening.active ? 0 : hideout.active ? 0.12 : 1);
+  sfx.cellar?.(hideout.active && !paused);
   sfx.setAlarm(broken.size ? Math.min(1, 0.25 + broken.size / 30) : 0);
   sfx.setUnder(camera.position.y < SEA_Y && !onIsland(camera.position.x, camera.position.z));
   // 발소리: 땅을 딛고 걸은 거리만큼

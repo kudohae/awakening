@@ -515,3 +515,30 @@ export function whiz(pos) {
   const t = ctx.currentTime, p = place(pos, 8), o = out(p.pan, p.g * 0.7, t);
   noise(t, { type: 'bandpass', f0: 3500, f1: 1800, q: 6, g: 0.5, a: 0.01, d: 0.12, out: o });
 }
+
+// 지하 아지트: 물길이 흐르는 소리와 가끔 떨어지는 물방울
+let cellarN = null, cellarOn = false;
+export function cellar(on) {
+  if (!ok() || on === cellarOn) return;
+  cellarOn = on;
+  const t = ctx.currentTime;
+  if (!cellarN) {
+    const g = ctx.createGain(); g.gain.value = 0.0001; g.connect(bus);
+    const src = ctx.createBufferSource(); src.buffer = white; src.loop = true;
+    const f = ctx.createBiquadFilter(); f.type = 'bandpass'; f.frequency.value = 900; f.Q.value = 0.7;
+    const lfo = ctx.createOscillator(); lfo.frequency.value = 0.31; const lg = ctx.createGain(); lg.gain.value = 260;
+    lfo.connect(lg); lg.connect(f.frequency);
+    const low = ctx.createBufferSource(); low.buffer = brown; low.loop = true;
+    const lf = ctx.createBiquadFilter(); lf.type = 'lowpass'; lf.frequency.value = 180;
+    const lgain = ctx.createGain(); lgain.gain.value = 1.6;
+    src.connect(f); f.connect(g); low.connect(lf); lf.connect(lgain); lgain.connect(g);
+    src.start(t); low.start(t); lfo.start(t);
+    cellarN = { g };
+    setInterval(() => {
+      if (!cellarOn || paused || !ok() || Math.random() < 0.45) return;
+      const t = ctx.currentTime, o = out(rnd(-0.7, 0.7), rnd(0.05, 0.12), t);
+      tone(t, { f0: rnd(1400, 2200), f1: rnd(500, 800), g: 0.6, a: 0.002, d: 0.09, out: o });
+    }, 1300);
+  }
+  cellarN.g.gain.setTargetAtTime(on ? 0.05 : 0.0001, t, 0.6);
+}

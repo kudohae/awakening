@@ -162,7 +162,7 @@ export function makeHideout({ sfx }) {
   const subDur = l => 1.6 + l[1].length * 0.075;
 
   // 잠과 깨어남: 어두워짐 → 하루 정리 카드 → (between: 다음 날 준비) → 침대에서 깨어나거나 바깥에서 밝아짐 → 라디오 자막
-  let seq = null;
+  let seq = null, stepAcc = 0;
   function night(o) {
     seq = { o, t: 0, step: 'dark' };
     veil.style.transition = 'opacity 1.2s'; veil.style.opacity = 1;
@@ -225,6 +225,7 @@ export function makeHideout({ sfx }) {
           const dx = (fx * f - fz * r) * s, dz = (fz * f + fx * r) * s;
           if (free(me.x + dx, me.z)) me.x += dx;
           if (free(me.x, me.z + dz)) me.z += dz;
+          stepAcc += Math.hypot(dx, dz); if (stepAcc > 1.5) { stepAcc = 0; sfx.step?.(); }
         }
       }
       pose();
