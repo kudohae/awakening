@@ -138,6 +138,30 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     await handCast('손짓: 주먹 모았다 펴기 → 폭발', [['open', 700, 0.5, 0.5, 0.5, 0.5], ['fist', 1200, 0.5, 0.5, 0.5, 0.5], ['open', 300, 0.5, 0.5, 0.5, 0.5]]);
     await handCast('손짓: 편 손 쥐기 → 구기기', [['open', 900, 0.5, 0.5, 0.5, 0.5], ['fist', 600, 0.5, 0.5, 0.5, 0.5]]);
 
+    // 떨어진 조각은 따로: 구긴 건물을 자르거나 터뜨려도 구겨진 모양보다 커지지 않아야 한다(볼록 껍질로 부풀면 실패)
+    for (const how of ['자르기', '폭발']) {
+      await fresh();
+      const r = await page.evaluate(how => {
+        const g = __game, V3 = g.V3, t = g.player.body.translation();
+        let P = null, bd = 1e9;
+        for (const q of g.pieces) { if (q.kind !== 'bld' || q.dynamic) continue; const d = Math.hypot(q.mesh.position.x - t.x, q.mesh.position.z - t.z); if (d > 10 && d < bd) { bd = d; P = q; } }
+        const before = g.pieces.slice();
+        g.crumplePiece(P, new V3(1, 0, 0), 0.8);
+        P.rush();
+        const C = g.pieces.find(q => !before.includes(q));
+        const box = o => { const b = new g.THREE.Box3(); for (const q of o) b.union(new g.THREE.Box3().setFromObject(q.mesh)); return b; };
+        const cb = box([C]);
+        const keep = g.pieces.slice();
+        if (how === '자르기') g.splitPiece(C, new V3(0.3, 1, 0.1).normalize(), cb.getCenter(new V3()));
+        else g.fragment(C, 12, cb.getCenter(new V3()), 5);
+        const made = g.pieces.filter(q => !keep.includes(q));
+        const ab = box(made);
+        const grow = Math.max(cb.min.x - ab.min.x, cb.min.y - ab.min.y, cb.min.z - ab.min.z, ab.max.x - cb.max.x, ab.max.y - cb.max.y, ab.max.z - cb.max.z);
+        return { parts: C.parts.length, made: made.length, grow };
+      }, how);
+      check(`구긴 건물 ${how}: 모양 유지`, r.made >= 2 && r.grow < 0.3, `구긴 조각의 덩어리 ${r.parts}개 → 새 조각 ${r.made}개, 바깥으로 커진 양 ${r.grow.toFixed(2)}m`);
+    }
+
     // 총: 키보드와 같은 길로 조작해서 탄창, 약실, 탄이 게임 안에서 맞게 도는지 본다
     {
       await fresh();

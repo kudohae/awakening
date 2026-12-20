@@ -504,32 +504,40 @@ function shiftHull(h, c) {
 }
 // 조각 하나 = 몸체 하나 + 볼록 덩어리(part) 여러 개. 덩어리마다 옆면/윗면 재질 번호가 있고, 잘린 면은 cutIdx 재질.
 // uv: 'bld'면 건물 외벽(가로 m, 높이 m)·지붕, 'obj'면 면 방향대로 평면 투영
-function buildGeo(parts, off, cuts, cutIdx) {
+// 구겨진 조각은 uvMap(휜 꼭짓점 → 휘기 전 자리, 건물 좌표)으로 휘기 전 모습 기준의 무늬와 면 종류를 쓴다. 그래서 무늬가 주름을 따라 휜다
+const uvKey = (p, off) => `${Math.round((p.x + off.x) * 500)},${Math.round((p.y + off.y) * 500)},${Math.round((p.z + off.z) * 500)}`;
+function buildGeo(parts, off, cuts, cutIdx, uvMap) {
   const groups = new Map();
-  const c = new V3(), tmp = new V3();
+  const c = new V3(), tmp = new V3(), e1 = new V3(), e2 = new V3();
   for (const part of parts) for (const f of part.hull.faces) {
     c.set(0, 0, 0); f.pts.forEach(p => c.add(p)); c.divideScalar(f.pts.length).add(off);
+    let src = uvMap ? f.pts.map(p => uvMap.get(uvKey(p, off))) : null, fn = f.n;
+    if (src && src.every(Boolean)) {
+      const m = new V3().crossVectors(e1.subVectors(src[1], src[0]), e2.subVectors(src[2], src[0]));
+      if (m.lengthSq() > 1e-10) { fn = m.normalize(); if (fn.dot(f.n) < 0) fn.negate(); } else src = null;
+    } else src = null;
     let g, k;
-    if (cuts.some(cp => Math.abs(f.n.dot(cp.n)) > 0.995 && Math.abs(tmp.copy(c).sub(cp.p).dot(cp.n)) < 0.08)) { g = part.cut ?? cutIdx; k = 'cut'; }
-    else if (Math.abs(f.n.y) > 0.7) { g = part.top; k = part.uv === 'bld' ? 'roof' : 'obj'; }
+    if (cuts.some(cp => Math.abs(f.n.dot(cp.n)) > 0.995 && Math.abs(tmp.copy(c).sub(cp.p).dot(cp.n)) < 0.08)) { g = part.cut ?? cutIdx; k = 'cut'; src = null; fn = f.n; }
+    else if (Math.abs(fn.y) > 0.7) { g = part.top; k = part.uv === 'bld' ? 'roof' : 'obj'; }
     else { g = part.side; k = part.uv === 'bld' ? 'facade' : 'obj'; }
     if (!groups.has(g)) groups.set(g, []);
     const list = groups.get(g);
-    for (let i = 1; i < f.pts.length - 1; i++) list.push([f.pts[0], f.pts[i], f.pts[i + 1], f.n, k]);
+    for (let i = 1; i < f.pts.length - 1; i++) list.push([f.pts[0], f.pts[i], f.pts[i + 1], f.n, k, fn, src && [src[0], src[i], src[i + 1]]]);
   }
   const pos = [], nor = [], uv = [];
   const geo = new THREE.BufferGeometry();
   let start = 0;
   for (const g of [...groups.keys()].sort((a, b) => a - b)) {
     const list = groups.get(g);
-    for (const [p0, p1, p2, n, k] of list) for (const p of [p0, p1, p2]) {
-      pos.push(p.x, p.y, p.z); nor.push(n.x, n.y, n.z);
-      const bx = p.x + off.x, by = p.y + off.y, bz = p.z + off.z;
+    for (const [p0, p1, p2, n0, k, n, src] of list) [p0, p1, p2].forEach((p, j) => {
+      pos.push(p.x, p.y, p.z); nor.push(n0.x, n0.y, n0.z);
+      const q = src ? src[j] : null;
+      const bx = q ? q.x : p.x + off.x, by = q ? q.y : p.y + off.y, bz = q ? q.z : p.z + off.z;
       const ax = Math.abs(n.x), ay = Math.abs(n.y), az = Math.abs(n.z);
       if (k === 'facade') uv.push(ax > az ? bz : bx, by - BASE_Y);
       else if (k === 'roof') uv.push(bx / 8, bz / 8);
       else { const s = k === 'cut' ? 4 : 1.5; uv.push((ay > ax && ay > az ? bx : ax > az ? bz : bx) / s, (ay > ax && ay > az ? bz : by) / s); }
-    }
+    });
     geo.addGroup(start, list.length * 3, g);
     start += list.length * 3;
   }
@@ -609,14 +617,14 @@ function createPiece(o) {
   const mats = o.mats || matSets[o.pal], id = o.id ?? nextId++;
   matId(mats);
   const cutIdx = o.cutIdx ?? 2;
-  const mesh = new THREE.Mesh(o.geo || buildGeo(parts, o.off, o.cuts, cutIdx), mats);
+  const mesh = new THREE.Mesh(o.geo || buildGeo(parts, o.off, o.cuts, cutIdx, o.uvMap), mats);
   mesh.castShadow = mesh.receiveShadow = true;
   mesh.position.copy(o.pos); mesh.quaternion.copy(o.rot);
   scene.add(mesh);
   mesh.updateMatrixWorld();
   let r = 0, r3 = 0, minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
   for (const v of hull.verts) { r = Math.max(r, Math.hypot(v.x, v.z)); r3 = Math.max(r3, v.length()); minX = Math.min(minX, v.x); maxX = Math.max(maxX, v.x); minZ = Math.min(minZ, v.z); maxZ = Math.max(maxZ, v.z); }
-  const P = { id, custom: !!o.geo, anim: null, mir: null, mesh, parts, hull, off: o.off, cuts: o.cuts, pal: o.pal, orig: o.orig ?? null, baseY: o.baseY ?? BASE_Y, box: o.box || null,
+  const P = { id, custom: !!o.geo, uvMap: o.uvMap || null, anim: null, mir: null, mesh, parts, hull, off: o.off, cuts: o.cuts, pal: o.pal, orig: o.orig ?? null, baseY: o.baseY ?? BASE_Y, box: o.box || null,
     kind: o.kind || 'bld', mats, cutIdx, breakForce: o.breakForce, car: null,
     dynamic: false, kinematic: false, body: null, colliders: [], collider: null, r, r3, foot: (maxX - minX) * (maxZ - minZ),
     vol: parts.reduce((a, p) => a + hullVolume(p.hull, hullCentroid(p.hull)), 0), floatT: 0, gap: false, wet: false, prevVel: new V3(), born: performance.now() };
@@ -644,10 +652,10 @@ function attachBody(P, type, linvel, angvel) {
   const body = world.createRigidBody(bd);
   const descs = [];
   if (P.box && P.parts.length === 1) descs.push(RAPIER.ColliderDesc.cuboid(P.box.x, P.box.y, P.box.z));
-  else for (const part of P.parts) {
-    let cd = RAPIER.ColliderDesc.convexHull(new Float32Array(part.hull.verts.flatMap(v => [v.x, v.y, v.z])));
+  else for (const verts of collHulls(P)) {
+    let cd = RAPIER.ColliderDesc.convexHull(new Float32Array(verts.flatMap(v => [v.x, v.y, v.z])));
     if (!cd) {
-      const bb = hullBox(part.hull);
+      const bb = new THREE.Box3().setFromPoints(verts);
       const s = bb.getSize(new V3()).multiplyScalar(0.5).max(new V3(0.03, 0.03, 0.03)), c = bb.getCenter(new V3());
       cd = RAPIER.ColliderDesc.cuboid(s.x, s.y, s.z).setTranslation(c.x, c.y, c.z);
     }
@@ -665,6 +673,26 @@ function attachBody(P, type, linvel, angvel) {
   P.collider = P.colliders[0];
   P.body = body; P.dynamic = type === 'dynamic'; P.kinematic = type === 'kinematic';
   if (linvel) P.prevVel.copy(linvel); else P.prevVel.set(0, 0, 0);
+}
+// 덩어리가 많은 조각(구겨진 건물은 수백 개)은 이웃한 덩어리끼리 묶어 몸체 수를 줄인다. 보이는 모양과 자르기는 덩어리 그대로
+const MAX_COLL = 16;
+function collHulls(P) {
+  if (P.parts.length <= MAX_COLL) return P.parts.map(pt => pt.hull.verts);
+  return P.collHulls ||= clusterParts(P.parts, MAX_COLL).map(g => g.flatMap(pt => pt.hull.verts));
+}
+// 덩어리들을 중심점 기준으로 반씩 갈라 n묶음으로 나눈다(가까운 것끼리)
+function clusterParts(parts, n) {
+  const groups = [parts.map(pt => ({ pt, c: hullCentroid(pt.hull) }))];
+  while (groups.length < n) {
+    groups.sort((a, b) => b.length - a.length);
+    const g = groups[0];
+    if (g.length < 2) break;
+    const s = new THREE.Box3().setFromPoints(g.map(e => e.c)).getSize(new V3());
+    const ax = s.x >= s.y && s.x >= s.z ? 'x' : s.y >= s.z ? 'y' : 'z';
+    g.sort((a, b) => a.c[ax] - b.c[ax]);
+    groups.splice(0, 1, g.slice(0, g.length >> 1), g.slice(g.length >> 1));
+  }
+  return groups.map(g => g.map(e => e.pt));
 }
 function setGroups(P, g) { for (const c of P.colliders) c.setCollisionGroups(g); }
 // 건물이 떨어져 나가는 순간: 삐걱임, 유리 깨짐, 유리 조각과 돌 부스러기
@@ -715,8 +743,6 @@ function getMeshes() {
   if (meshesDirty) { pieceMeshes = pieces.map(p => p.mesh); pieceMeshes.push(...groundMeshes); meshesDirty = false; }
   return pieceMeshes;
 }
-// 같은 건물에서 나온 조각들
-function family(P) { return P.kind === 'bld' && P.orig != null ? pieces.filter(Q => Q.orig === P.orig) : [P]; }
 
 // 나뉜 덩어리 묶음들(원래 조각의 좌표계)로 새 조각들을 만든다. 속도는 원래 조각에서 물려받는다.
 // 땅에 박혀 있던 것(건물·가로등·나무)은 땅에 닿은 묶음이 너무 가늘지 않으면 그대로 서 있는다.
@@ -753,7 +779,7 @@ function respawn(P, comps, cuts) {
       }
     }
     const r = pos.clone().sub(com);
-    made.push(createPiece({ parts: shifted, off: P.off.clone().add(c), cuts, pal: P.pal, orig: P.orig, baseY: P.baseY, mats: P.mats, cutIdx: P.cutIdx, kind: P.kind, breakForce: P.breakForce,
+    made.push(createPiece({ parts: shifted, off: P.off.clone().add(c), cuts, pal: P.pal, orig: P.orig, baseY: P.baseY, mats: P.mats, cutIdx: P.cutIdx, kind: P.kind, breakForce: P.breakForce, uvMap: P.uvMap,
       pos, rot: q, dynamic: dyn, linvel: dyn ? lv.clone().add(av.clone().cross(r)) : null, angvel: dyn ? (tilt || av.clone()) : null }));
   }
   return made;
@@ -2021,12 +2047,39 @@ function crumple(A, B, s) {
   const { P: hitP, point } = aimAt(A);
   if (!hitP) return;
   const F = camFwd();
-  for (const P of family(hitP)) {
-    const dd = P.mesh.position.distanceTo(point);
-    later(dd / 80, () => { if (pieces.includes(P) && !P.busy) crumplePiece(P, F, clamp(0.35 + 0.55 * s, 0.2, 0.95)); });
-  }
+  if (!hitP.busy) crumplePiece(hitP, F, clamp(0.35 + 0.55 * s, 0.2, 0.95));
   shakeAll(0.4 + 0.6 * s, point);
 }
+// 건물 조각을 격자로 잘게 나눈 볼록 덩어리들(조각 좌표). 이미 잘게 나뉘어 있으면 그대로
+const CRUMPLE_CELLS = 320;
+function gridParts(P) {
+  const cur0 = P.parts.map(pt => ({ ...pt, weak: false }));
+  if (P.parts.length >= CRUMPLE_CELLS / 2) return cur0;
+  const bb = new THREE.Box3().setFromPoints(P.hull.verts), size = bb.getSize(new V3());
+  const cell = Math.max(2.2, Math.cbrt(Math.max(1, size.x * size.y * size.z) / CRUMPLE_CELLS));
+  let cur = cur0;
+  for (const ax of ['x', 'y', 'z']) {
+    const n = Math.max(1, Math.round(size[ax] / cell)), nrm = new V3();
+    nrm[ax] = 1;
+    for (let i = 1; i < n; i++) {
+      const at = new V3();
+      at[ax] = bb.min[ax] + size[ax] * i / n;
+      const next = [];
+      for (const pt of cur) {
+        const d = pt.hull.verts.map(v => v[ax] - at[ax]);
+        if (d.every(x => x >= -1e-4) || d.every(x => x <= 1e-4)) { next.push(pt); continue; }
+        const [A, B] = cutPoints(pt.hull.verts, nrm, at);
+        const ha = hullOf(A), hb = hullOf(B);
+        if (ha) next.push({ ...pt, hull: ha });
+        if (hb) next.push({ ...pt, hull: hb });
+      }
+      cur = next;
+    }
+  }
+  return cur;
+}
+// 구김: 조각을 작은 볼록 덩어리로 나눈 뒤 모든 꼭짓점을 같은 함수로 휜다. 그래서 구긴 뒤에 자르거나 터뜨려도
+// 구겨진 모양 그대로 잘리고 흩어진다(전체를 볼록 껍질 하나로 다시 감싸서 부푸는 일이 없다).
 function crumplePiece(P, F, k, ph = Math.random() * 100, nid = nextId++) {
   P.anim = { t: 'crumple', id: P.id, F: arr(F), k, ph, nid };
   tell(P.anim); pending.set(nid, P);
@@ -2035,42 +2088,39 @@ function crumplePiece(P, F, k, ph = Math.random() * 100, nid = nextId++) {
   markBroken(P.orig);
   P.mesh.updateMatrixWorld();
   const bb = new THREE.Box3().setFromPoints(P.hull.verts);
-  const size = bb.getSize(new V3()), ctr = bb.getCenter(new V3());
-  const geo = new THREE.BoxGeometry(size.x, size.y, size.z, Math.ceil(size.x / 2.5), Math.min(48, Math.ceil(size.y / 3)), Math.ceil(size.z / 2.5));
-  geo.translate(ctr.x, ctr.y, ctr.z);
-  const pos = geo.attributes.position, uv = geo.attributes.uv, nor = geo.attributes.normal;
-  for (let i = 0; i < pos.count; i++) {
-    const nx = nor.getX(i), ny = nor.getY(i);
-    const bx = pos.getX(i) + P.off.x, by = pos.getY(i) + P.off.y, bz = pos.getZ(i) + P.off.z;
-    const bld = P.parts[0].uv === 'bld';
-    if (Math.abs(ny) > 0.7) uv.setXY(i, bx / (bld ? 8 : 1.5), bz / (bld ? 8 : 1.5));
-    else uv.setXY(i, (Math.abs(nx) > 0.5 ? bz : bx) / (bld ? 1 : 1.5), (by - (bld ? BASE_Y : 0)) / (bld ? 1 : 1.5));
-  }
-  const sideI = P.parts[0].side, topI = P.parts[0].top;
-  geo.groups.forEach((g, i) => (g.materialIndex = [sideI, sideI, topI, topI, sideI, sideI][i]));
-  const mats = P.mats;
-  const from = Float32Array.from(pos.array), to = new Float32Array(pos.array.length);
-  const inv = new THREE.Quaternion().copy(P.mesh.quaternion).invert();
-  const Fl = F.clone().applyQuaternion(inv); Fl.y = 0; Fl.normalize();
-  const bottom = bb.min.y;
-  for (let i = 0; i < pos.count; i++) {
-    const x = from[i * 3] - ctr.x, y = from[i * 3 + 1], z = from[i * 3 + 2] - ctr.z;
-    const t = (y - bottom) / size.y;
+  const size = bb.getSize(new V3()), ctr = bb.getCenter(new V3()), bottom = bb.min.y;
+  const Fl = F.clone().applyQuaternion(P.mesh.quaternion.clone().invert()); Fl.y = 0;
+  if (Fl.lengthSq() < 1e-6) Fl.set(1, 0, 0);
+  Fl.normalize();
+  const warp = v => {
+    const x = v.x - ctr.x, y = v.y, z = v.z - ctr.z;
+    const t = (y - bottom) / (size.y || 1);
     const a = x * Fl.x + z * Fl.z;
     let px = x - Fl.x * a * 0.5 * k, pz = z - Fl.z * a * 0.5 * k;                // 휘두른 방향으로 짓눌림
     const pinch = 1 - 0.3 * k * Math.sin(Math.PI * t);
     px *= pinch; pz *= pinch;
-    const nz = n3(x * 0.35 + ph, y * 0.22, z * 0.35);                         // 구김 주름
-    const rr = Math.hypot(px, pz) || 1;
-    px += (px / rr) * nz * 2.2 * k; pz += (pz / rr) * nz * 2.2 * k;
+    const nz = n3(x * 0.35 + ph, y * 0.22, z * 0.35);                         // 구김 주름(가운데 축 근처는 약하게)
+    const rr = Math.hypot(px, pz) || 1, amp = 2.2 * k * Math.min(1, rr / 4);
+    px += (px / rr) * nz * amp; pz += (pz / rr) * nz * amp;
     const lean = size.y * 0.18 * k * t * t;                                    // 위쪽이 꺾이며 기운다
     px += Fl.x * lean; pz += Fl.z * lean;
     const py = bottom + (y - bottom) * (1 - 0.6 * k) + Math.sin(x * 0.6 + z * 0.5 + ph) * 1.4 * k * t;
-    to[i * 3] = px + ctr.x; to[i * 3 + 1] = py; to[i * 3 + 2] = pz + ctr.z;
+    return new V3(px + ctr.x, py, pz + ctr.z);
+  };
+  const cells = gridParts(P);
+  const uvMap = new Map(), wcells = [];
+  for (const pt of cells) {
+    const wv = pt.hull.verts.map(v => { const w = warp(v); uvMap.set(uvKey(w, P.off), P.uvMap?.get(uvKey(v, P.off)) || v.clone().add(P.off)); return w; });
+    const h = hullOf(wv);
+    if (h) wcells.push({ ...pt, hull: h });
   }
+  // 구겨지는 동안: 휘기 전 덩어리들을 그리고 꼭짓점만 옮긴다
+  const geo = buildGeo(cells, P.off, P.cuts, P.cutIdx, P.uvMap);
+  const pos = geo.attributes.position;
+  const from = Float32Array.from(pos.array), to = new Float32Array(from.length), tmp = new V3();
+  for (let i = 0; i < from.length; i += 3) { const w = warp(tmp.set(from[i], from[i + 1], from[i + 2])); to[i] = w.x; to[i + 1] = w.y; to[i + 2] = w.z; }
   P.mesh.geometry.dispose();
   P.mesh.geometry = geo;
-  P.mesh.material = mats;
   for (const ch of [...P.mesh.children]) P.mesh.remove(ch);
   spawnDust(P.mesh.position.x, groundH(P.mesh.position.x, P.mesh.position.z) + 1, P.mesh.position.z, 14, P.r * 2);
   let t = 0;
@@ -2087,21 +2137,14 @@ function crumplePiece(P, F, k, ph = Math.random() * 100, nid = nextId++) {
     if (p < 1) return true;
     done = true; pending.delete(nid); P.anim = null;
     if (gone.has(nid)) { removePiece(P, true); return false; }
-    // 다 구겨진 모양으로 물리 몸체를 바꾼다
-    if (!pieces.includes(P)) return false;
-    const pts = [];
-    for (let i = 0; i < to.length; i += 9) pts.push(new V3(to[i], to[i + 1], to[i + 2]));
-    const h = hullOf(pts);
-    if (!h) return false;
-    const c = hullCentroid(h);
-    shiftHull(h, c);
-    geo.translate(-c.x, -c.y, -c.z);
-    const posW = c.clone().applyQuaternion(P.mesh.quaternion).add(P.mesh.position), rot = P.mesh.quaternion.clone();
+    // 다 구겨진 덩어리들로 새 조각을 만든다(보이는 모양 = 물리 = 다음에 자를 모양)
+    if (!pieces.includes(P) || !wcells.length) return false;
+    const cp = centerParts(wcells);
+    const posW = cp.c.clone().applyQuaternion(P.mesh.quaternion).add(P.mesh.position), rot = P.mesh.quaternion.clone();
     const wasDyn = P.dynamic;
-    P.mesh.geometry = new THREE.BufferGeometry();
     removePiece(P, true);
-    createPiece({ id: nid, quiet: true, hull: h, parts: [{ hull: h, side: sideI, top: topI, uv: P.parts[0].uv }], off: P.off.clone().add(c), cuts: P.cuts, pal: P.pal, orig: P.orig, kind: P.kind, cutIdx: P.cutIdx, breakForce: P.breakForce, pos: posW, rot, dynamic: true, geo, mats,
-      linvel: wasDyn ? null : new V3(), angvel: null });
+    createPiece({ id: nid, quiet: true, parts: cp.parts, off: P.off.clone().add(cp.c), cuts: P.cuts, pal: P.pal, orig: P.orig, kind: P.kind, cutIdx: P.cutIdx, breakForce: P.breakForce, baseY: P.baseY,
+      pos: posW, rot, dynamic: true, mats: P.mats, uvMap, linvel: wasDyn ? null : new V3(), angvel: null });
     addShake(Math.min(1, size.y / 80), posW);
     return false;
   };
@@ -2231,37 +2274,38 @@ function explode(A, B, s) {
     if (f * s > 0.15) makeDynamic(P, dir.multiplyScalar(speed * f * 0.8).add(new V3(0, 3 * f, 0)), randAxis(0.5 * f));
   }
 }
+// 건물 조각: 덩어리마다 무작위 면으로 갈라 n개 남짓 만들고, 덩어리가 많으면(구겨진 것) 가까운 것끼리 묶어 날린다.
+// 조각 전체를 볼록 껍질로 다시 감싸지 않으므로 구겨지거나 구멍 난 모양이 그대로 흩어진다.
 function fragment(P, n, center, speed) {
   if (P.kind !== 'bld') return fragmentParts(P, center, speed);
   P.mesh.updateMatrixWorld();
-  let chunks = [{ pts: P.hull.verts.map(v => v.clone()), cuts: P.cuts.slice() }];
-  const vol = c => { const b = new THREE.Box3().setFromPoints(c.pts), s = b.getSize(new V3()); return s.x * s.y * s.z; };
+  const parts = P.parts.map(pt => ({ ...pt, weak: false })), cuts = P.cuts.slice();
+  const bvol = pt => { const s = hullBox(pt.hull).getSize(new V3()); return s.x * s.y * s.z; };
   let guard = 0;
-  while (chunks.length < n && guard++ < n * 4) {
-    chunks.sort((a, b) => vol(b) - vol(a));
-    const ch = chunks.shift();
-    const bb = new THREE.Box3().setFromPoints(ch.pts), sz = bb.getSize(new V3());
+  while (parts.length < n && guard++ < n * 4) {
+    parts.sort((a, b) => bvol(b) - bvol(a));
+    const ch = parts.shift();
+    const bb = hullBox(ch.hull), sz = bb.getSize(new V3());
     const p = bb.getCenter(new V3()).add(new V3((Math.random() - 0.5) * sz.x * 0.5, (Math.random() - 0.5) * sz.y * 0.5, (Math.random() - 0.5) * sz.z * 0.5));
     // 큰 축을 가로지르는 면을 더 자주 고른다
     const nrm = new V3((Math.random() - 0.5) * sz.x, (Math.random() - 0.5) * sz.y, (Math.random() - 0.5) * sz.z).normalize();
-    const [a, b] = cutPoints(ch.pts, nrm, p);
+    const [a, b] = cutPoints(ch.hull.verts, nrm, p);
     const ha = hullOf(a), hb = hullOf(b);
-    if (!ha || !hb) { chunks.push(ch); continue; }
-    const cuts = ch.cuts.concat([{ n: nrm.clone(), p: p.clone().add(P.off) }]);
-    chunks.push({ pts: ha.verts, cuts }, { pts: hb.verts, cuts });
+    if (!ha || !hb) { parts.push(ch); continue; }
+    cuts.push({ n: nrm.clone(), p: p.clone().add(P.off) });
+    parts.push({ ...ch, hull: ha }, { ...ch, hull: hb });
   }
   const q = P.mesh.quaternion.clone(), pos0 = P.mesh.position.clone();
   removePiece(P);
   markBroken(P.orig);
-  for (const ch of chunks) {
-    const h = hullOf(ch.pts);
-    if (!h) continue;
-    const c = hullCentroid(h);
-    if (hullVolume(h, c) < 0.2) continue;
-    shiftHull(h, c);
-    const pos = c.clone().applyQuaternion(q).add(pos0);
+  for (const g of clusterParts(parts, n)) {
+    const cp = centerParts(g);
+    const vol = cp.parts.reduce((a, pt) => a + hullVolume(pt.hull, hullCentroid(pt.hull)), 0);
+    if (vol < 0.2) continue;
+    const pos = cp.c.clone().applyQuaternion(q).add(pos0);
     const vel = pos.clone().sub(center).normalize().multiplyScalar(speed * (0.5 + 0.8 * Math.random())).add(new V3(0, speed * 0.25, 0));
-    createPiece({ parts: [{ hull: h, side: P.parts[0].side, top: P.parts[0].top, uv: P.parts[0].uv }], off: P.off.clone().add(c), cuts: ch.cuts, pal: P.pal, orig: P.orig, mats: P.mats, cutIdx: P.cutIdx, kind: P.kind, breakForce: P.breakForce, pos, rot: q, dynamic: true, linvel: vel, angvel: randAxis(1 + 3 * Math.random()) });
+    createPiece({ parts: cp.parts, off: P.off.clone().add(cp.c), cuts, pal: P.pal, orig: P.orig, mats: P.mats, cutIdx: P.cutIdx, kind: P.kind, breakForce: P.breakForce, baseY: P.baseY, uvMap: P.uvMap,
+      pos, rot: q, dynamic: true, linvel: vel, angvel: randAxis(1 + 3 * Math.random()) });
   }
 }
 
@@ -2286,7 +2330,7 @@ function disintegrate(A, B, s) {
   const { P: hitP, point } = aimAt(A);
   const wind = camFwd();
   if (!hitP) return;
-  for (const P of family(hitP)) later(P.mesh.position.distanceTo(point) / 40, () => { if (pieces.includes(P) && !P.busy) ashPiece(P, wind); });
+  if (!hitP.busy) ashPiece(hitP, wind);
 }
 function ashPiece(P, wind) {
   P.anim = { t: 'ash', id: P.id, w: arr(wind) };
@@ -3358,5 +3402,5 @@ requestAnimationFrame(frame);
 if (CODE_RE.test(qs.get('room') || '')) joinRoom(qs.get('room'));
 
 // 시험용: 브라우저 콘솔에서 상태 보기
-window.__game = { handShape, SHAPE, net, players, byId, matList, initial, snapshot, restart, joinRoom, die, buses, busPlan, ringBell, atStop, busLocal, keys, plan, surfaceY, opening, startOpening, sfx, kit, pieces, cracks, broken, cast, carve, player, processHands, setMode, hands, world, splitPiece, crack, makeDynamic, V3, renderer, scene, camera,
+window.__game = { handShape, SHAPE, net, players, byId, matList, initial, snapshot, restart, joinRoom, die, buses, busPlan, ringBell, atStop, busLocal, keys, plan, surfaceY, opening, startOpening, sfx, kit, pieces, cracks, broken, cast, carve, player, processHands, setMode, hands, world, splitPiece, crack, makeDynamic, V3, THREE, renderer, scene, camera,
   crumple, explode, disintegrate, classify, FIST, OPEN, INDEX, THUMB, MIDDLE, crumplePiece, fragment, cars, lamps, time, promoteLamp, onIsland, components, setPaused, updateMode, look: (y, p) => { baseYaw = y; basePitch = p; }, get mode() { return mode; }, gp, gunReady };
