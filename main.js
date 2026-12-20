@@ -7,7 +7,7 @@ import * as sfx from './sfx.js?v=3';
 import { makeOpening } from './opening.js?v=4';
 import { makeCity, CELL, CURB, polyLen, pointAt, slicePoly, offsetPoly, inside } from './city.js';
 import { planBuses, DOOR_AHEAD } from './buses.js?v=3';
-import { makeNet, randomCode, CODE_RE } from './net.js?v=3';
+import { makeNet, randomCode, CODE_RE } from './net.js?v=4';
 import { makeHandLog } from './handlog.js';
 import { makeHands, classify, handScreen, toNdc, FIST, OPEN, INDEX, THUMB, MIDDLE, POSE_NAMES, CHARGE_MIN, CHARGE_FULL } from './gesture.js';
 import RAPIER from 'https://cdn.jsdelivr.net/npm/@dimforge/rapier3d-compat@0.14.0/rapier.es.js';
@@ -103,7 +103,8 @@ function snapshot() {
 function applySnapshot(m) {
   const lost = new Set(m.lost), keep = new Set(m.fresh.map(f => f.id));
   // 방장에게는 있는데 내게는 없는 원래 건물이 있으면 섬을 다시 연다
-  if (initial.some(o => !lost.has(o.id) && !byId.has(o.id))) { location.search = `?seed=${seed}&room=${net.code}`; return; }
+  const missing = initial.filter(o => !lost.has(o.id) && !byId.has(o.id));
+  if (missing.length) { console.warn('방장 섬에는 있고 내 섬에는 없는 건물', missing.length, '개 — 섬을 다시 연다', missing.slice(0, 5).map(o => o.id + ':' + (o.kind || ''))); reopen(seed); return; }
   for (const [i] of m.lamps) promoteLamp(lamps[i]);
   for (const P of pieces.slice()) if (P.id >= DYN_ID ? !keep.has(P.id) : lost.has(P.id)) removePiece(P);
   for (const [i, alive] of m.lamps) if (!alive && pieces.includes(lamps[i].P)) removePiece(lamps[i].P);
@@ -382,11 +383,24 @@ function takeOver() {
 }
 
 // ---------- 방 ----------
-let known = [];
+let known = [], joinStage = '';
+// 방에 맞춰 섬을 다시 연다. 짧은 사이에 세 번째면 되풀이에 빠진 것이므로 멈추고 알린다
+function reopen(s) {
+  const now = Date.now(), hist = JSON.parse(sessionStorage.getItem('reopen') || '[]').filter(t => now - t < 90000);
+  if (hist.length >= 2) {
+    sessionStorage.removeItem('reopen'); net.leave(); joining = false;
+    console.warn('섬을 다시 여는 일이 되풀이되어 멈춤');
+    drawCode('방의 섬과 내 섬이 계속 어긋나 멈췄어요. 새로 고침해서 다시 들어가 보세요.', true);
+    return;
+  }
+  hist.push(now); sessionStorage.setItem('reopen', JSON.stringify(hist));
+  location.search = `?seed=${s}&room=${net.code}`;
+}
 const roomLabel = () => `참여코드 ${net.code} · ${net.roster.length}명`;
 const net = makeNet({
+  stage: t => { joinStage = t; if (joining) drawCode(t); },
   seed: () => seed,
-  reseed: s => { location.search = `?seed=${s}&room=${net.code}`; },
+  reseed: s => { console.warn('방의 섬 번호가 달라 다시 연다:', seed, '→', s); reopen(s); },
   welcome: () => {},
   become: over => { if (over) { takeOver(); toast('이제 내가 방장이다'); } },
   joined: n => { if (live) net.sendTo(n, snapshot()); },
@@ -2981,18 +2995,21 @@ addEventListener('paste', e => {
   if (!$('room').classList.contains('on') || joining) return;
   codeText = (e.clipboardData.getData('text') || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 4); drawCode();
 });
-const JOIN_FAIL = { timeout: '연결하지 못했어요. 네트워크가 직접 연결을 막고 있을 수 있어요.' };
+const JOIN_FAIL = { timeout: '연결하지 못했어요. 네트워크가 직접 연결을 막고 있을 수 있어요.', stuck: '들어가다 멈췄어요. 잠시 뒤 다시 해 보세요.' };
 async function joinRoom(code) {
   if (joining) return;
-  joining = true; codeText = code; $('room').classList.add('on'); drawCode('들어가는 중…');
+  joining = true; codeText = code; $('room').classList.add('on'); drawCode('들어가는 중…'); joinStage = '';
   try {
-    const m = await net.join(code);
-    joining = false; closeRoom();
+    // 어디서 멈추든 70초가 지나면 그만두고 멈춘 단계를 알린다
+    let dog;
+    const m = await Promise.race([net.join(code), new Promise((_, no) => { dog = setTimeout(() => no(Object.assign(new Error('시간 초과'), { type: 'stuck', diag: '멈춘 단계: ' + (joinStage || '시작 전') })), 70000); })]).finally(() => clearTimeout(dog));
+    joining = false; closeRoom(); sessionStorage.removeItem('reopen');
     history.replaceState(null, '', `?seed=${seed}&room=${code}`);
     $('status').textContent = m.host ? '방을 열었어요. 같은 코드를 넣은 사람이 이 섬으로 들어와요.' : '방에 들어왔어요. 깨어나면 같은 섬이에요.';
     showRoom();
   } catch (e) {
     if (e.type === 'reseed') { drawCode('그 방의 섬으로 가는 중…'); return; }       // 곧 페이지가 새로 열린다
+    if (e.type === 'stuck') net.leave();
     joining = false;
     console.warn('방 접속 실패:', e.type, e.message, e.diag || '');
     // 무엇이 막혔는지 알 수 있게 ICE 진단을 함께 보여 준다

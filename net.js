@@ -23,7 +23,8 @@ async function iceDiag(pc) {
   if (!pc) return '연결을 시작하지 못함';
   const mine = {}, theirs = {};
   try {
-    (await pc.getStats()).forEach(r => {
+    const st = await Promise.race([pc.getStats(), new Promise((_, no) => setTimeout(() => no(new Error('stats')), 1500))]);   // 진단 때문에 멈추지 않게
+    st.forEach(r => {
       const k = KIND[r.candidateType]; if (!k) return;
       if (r.type === 'local-candidate') mine[k] = (mine[k] || 0) + 1;
       if (r.type === 'remote-candidate') theirs[k] = (theirs[k] || 0) + 1;
@@ -41,7 +42,7 @@ export function randomCode() {
 }
 const wait = ms => new Promise(r => setTimeout(r, ms));
 
-// hooks: seed() 내 섬 번호 · reseed(seed) 방의 섬이 다름 · welcome(msg) 방에 들어감 · become(takeover) 내가 방장 · joined(n)/left(n) · message(n, msg) · binary(n, buf)
+// hooks: stage(text) 접속이 어디까지 왔나 · seed() 내 섬 번호 · reseed(seed) 방의 섬이 다름 · welcome(msg) 방에 들어감 · become(takeover) 내가 방장 · joined(n)/left(n) · message(n, msg) · binary(n, buf)
 //        roster(list) · lost(reason) 방에서 떨어짐
 export function makeNet(hooks) {
   const net = { on: false, host: false, n: 0, code: '', roster: [] };
@@ -182,14 +183,18 @@ export function makeNet(hooks) {
     leave();
     const my = ++epoch;
     net.code = code;
+    const stage = t => hooks.stage?.(t);
+    stage('중개 서버에 접속하는 중…');
     if (!Peer) Peer = (await import(LIB)).Peer;
     me = await open();
     if (epoch !== my) { me.destroy(); throw new Error('취소됨'); }
     me.on('connection', accept);
     let last = null;
     for (let k = 0; k < 4; k++) {
+      stage(`방을 찾아 방장과 잇는 중… (${k + 1}번째)`);
       try { const m = await dial(PREFIX + code, { seed: hooks.seed() }); startBeat(); hooks.welcome(m, false); hooks.roster(net.roster); return m; } catch (e) { last = e; if (e.type !== 'none') { if (e.type === 'full' || e.type === 'reseed' || (e.type === 'timeout' && k >= 1)) break; continue; } }   // 길이 막힌 것은 두 번이면 충분하다
       // 아무도 없다: 내가 방을 연다. 그 사이 누가 먼저 열었으면 다시 붙어 본다
+      stage('방이 없어 새로 여는 중…');
       try { room = await open(PREFIX + code); } catch (e) { last = e; if (e.type === 'unavailable-id') { await wait(800); continue; } break; }
       room.on('connection', accept);
       net.on = true; net.n = 1; net.roster = [{ n: 1, id: me.id }];
