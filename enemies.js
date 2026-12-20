@@ -40,6 +40,12 @@ export function makeEnemies(ctx) {
     const legL = limb(body, 0.17, 0.9, 0.2, cloth, -0.11, 0.93, 0), legR = limb(body, 0.17, 0.9, 0.2, cloth, 0.11, 0.93, 0);
     const armL = limb(body, 0.12, 0.6, 0.13, cloth, -0.28, 1.47, 0), armR = limb(body, 0.12, 0.6, 0.13, cloth, 0.28, 1.47, 0);
     armR.rotation.set(-1.15, 0, -0.1); armL.rotation.set(-1.35, 0, 0.55);
+    // 차림새: 군화, 군인은 배낭, 정장은 검은 안경과 넥타이
+    const add = (parent, w, h, d, c, x, y, z) => { const m = new THREE.Mesh(boxGeo(w, h, d), mat(c)); m.position.set(x, y, z); parent.add(m); return m; };
+    for (const leg of [legL, legR]) add(leg, 0.19, 0.12, 0.27, 0x1b1a18, 0, -0.85, -0.03);
+    for (const arm of [armL, armR]) add(arm, 0.11, 0.1, 0.12, K.skin, 0, -0.62, 0);
+    if (kind === 'soldier') { add(body, 0.34, 0.42, 0.16, 0x45503a, 0, 1.24, 0.21); add(body, 0.36, 0.06, 0.3, 0x2c3324, 0, 0.95, 0); }
+    else { add(body, 0.19, 0.045, 0.02, 0x050505, 0, 1.68, -0.118); add(body, 0.05, 0.26, 0.012, kind === 'boss' ? 0x8a1c1c : 0x111216, 0, 1.33, -0.147); }
     const gun = new THREE.Group(); gun.position.set(0.1, 1.3, -0.32); body.add(gun);
     for (const [w, h, d, x, y, z] of [[0.05, 0.07, 0.55, 0, 0, 0], [0.03, 0.03, 0.3, 0, 0.01, -0.4], [0.04, 0.12, 0.06, 0, -0.08, 0.02], [0.04, 0.07, 0.18, 0, -0.01, 0.33]]) {
       const m = new THREE.Mesh(boxGeo(w, h, d), gunMat); m.position.set(x, y, z); gun.add(m);

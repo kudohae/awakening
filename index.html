@@ -42,6 +42,7 @@ body.t-stop #timechip{background:#e9efff;color:#1d2340}
 #legend div{display:flex;justify-content:space-between;gap:8px;padding:1px 0}
 #legend div span:first-child{letter-spacing:.06em}
 #legend .k{margin-top:6px;color:var(--dim)}
+body.nolegend #legend{display:none}
 #legend kbd{font:inherit;color:#fff;background:rgba(255,255,255,.12);border-radius:3px;padding:0 4px}
 #feed{left:18px;bottom:16px;width:min(420px,60vw)}
 #feed ol{margin:0;padding:0;list-style:none;display:flex;flex-direction:column-reverse;gap:4px}
@@ -204,7 +205,7 @@ body.multi #newCity,body.multi #multi,body.multi #newCity2,body.multi #retry2{di
   <div><span><kbd>V</kbd> · <kbd>B</kbd></span><span>장전 · 조정간</span></div>
   <div><span><kbd>G</kbd> 누르기 · <kbd>Tab</kbd></span><span>탄 옮기기 · 작업대</span></div>
   <div><span><kbd>C</kbd> · <kbd>X</kbd> · <kbd>F</kbd></span><span>앉기 · 발차기 · 뒤지기</span></div>
-  <div class="k"><kbd>`</kbd> 화면 정리 · <kbd>Esc</kbd> 메뉴</div>
+  <div class="k"><kbd>`</kbd> 화면 정리 · <kbd>F1</kbd> 이 도움말 · <kbd>Esc</kbd> 메뉴</div>
 </div>
 <div id="feed" class="hud"><ol id="logList"></ol></div>
 <div id="cam" class="hud"><div id="camBox"><video id="video" playsinline muted></video><canvas id="camOverlay" width="320" height="240"></canvas></div><div id="handInfo">웹캠 꺼짐</div><div id="visStats"></div><div id="headInfo"></div></div>
@@ -323,6 +324,6 @@ body.multi #newCity,body.multi #multi,body.multi #newCity2,body.multi #retry2{di
     </div>
   </div>
 </div>
-<script type="module" src="main.js?v=31"></script>
+<script type="module" src="main.js?v=33"></script>
 </body>
 </html>

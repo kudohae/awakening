@@ -52,7 +52,7 @@ export function makeStory(ctx) {
     for (const e of ctx.enemies.list) {
       if (e.dead) continue;
       const x = X(e.pos.x), y = Y(e.pos.z); if (Math.hypot(x - cx, y - cy) > 108) continue;
-      const a = Math.atan2(Math.cos(e.yaw), Math.sin(e.yaw)), L = e.state === 'combat' ? 0 : 22;
+      const a = Math.atan2(-Math.cos(e.yaw), -Math.sin(e.yaw)), L = e.state === 'combat' ? 0 : 22;
       g2.fillStyle = e.state === 'idle' ? 'rgba(255,90,70,.16)' : 'rgba(255,200,70,.22)';
       g2.beginPath(); g2.moveTo(x, y); g2.arc(x, y, L, a - 0.65, a + 0.65); g2.closePath(); g2.fill();
       g2.fillStyle = e.state === 'combat' ? '#ffd04a' : '#ff5a46'; g2.fillRect(x - 2, y - 2, 4, 4);
@@ -136,7 +136,7 @@ export function makeStory(ctx) {
       // 건물 안에 서지 않게 가장 가까운 길 위로 옮긴다
       const q = ctx.nearRoad(at.x + Math.cos(a) * r, at.z + Math.sin(a) * r).p, x = q.x + (Math.random() - 0.5) * 3, z = q.z + (Math.random() - 0.5) * 3;
       if (!plan.onIsland(x, z)) continue;
-      ctx.enemies.spawn(kinds[i % kinds.length], new V3(x, ctx.surfaceY(x, z), z), { yaw: Math.atan2(at.x - x, at.z - z) + (Math.random() - 0.5) * 1.5 });
+      ctx.enemies.spawn(kinds[i % kinds.length], new V3(x, ctx.surfaceY(x, z), z), { yaw: Math.atan2(x - at.x, z - at.z) + (Math.random() - 0.5) * 1.5 });   // 적의 앞은 (-sin, -cos): 가운데를 본다
     }
   }
 
