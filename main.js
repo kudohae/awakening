@@ -2741,7 +2741,8 @@ addEventListener('mousemove', e => {
 let toastTimer;
 function toast(msg) {
   const t = $('toast'); t.textContent = msg; t.classList.add('on');
-  clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('on'), 1800);
+  // 긴 말(무전, 전화)은 읽을 시간만큼 오래 둔다
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('on'), Math.max(1800, msg.length * 85));
 }
 
 // ---------- 총 ----------
@@ -2840,7 +2841,14 @@ function parkTruck(p, dir, black) {
 }
 function dispatch(n, kind) {
   if (enemies.alive() > 14) return;
-  const r = roadPoint(70, 140);
+  // 트럭이 눈앞에서 갑자기 생기지 않게: 등 뒤이거나 건물에 가려 안 보이는 길을 고른다
+  let r = null;
+  const eye0 = camera.position, fwd = new V3(-Math.sin(baseYaw), 0, -Math.cos(baseYaw));
+  for (let k = 0; k < 24 && !r; k++) {
+    const c = roadPoint(70, 150); if (!c) continue;
+    const to = c.p.clone().setY(surfaceY(c.p.x, c.p.z) + 1.5).sub(eye0), L = to.length(); to.divideScalar(L);
+    if (k > 20 || fwd.dot(to) < 0.2 || !rayFree(eye0.clone(), to, L - 2)) r = c;
+  }
   if (!r) return;
   parkTruck(r.p, r.dir);
   const t = player.body.translation(), goal = new V3(t.x, t.y - 0.85, t.z);

@@ -303,6 +303,21 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
       await sleep(500);
       const d3 = await page.evaluate(() => { const g = __game; return { day: g.story.day, t: !!g.story.target(), ex: g.story.allows('explode'), wave: g.story.allows('wave') }; });
       check('이야기: 3일차(폭발 풀림, 장풍은 아직)', d3.day === 3 && d3.t && d3.ex && !d3.wave, JSON.stringify(d3));
+      // 4~6일차를 저장으로 바로 열어 본다: 지휘 차량, 호텔, 최정훈 생포 → 송신탑 → 결말
+      const jump = day => page.evaluate(day => { const g = __game; g.story.stop(); localStorage.setItem('awakening.story.v1', JSON.stringify({ seed: g.plan.seed, day, blood: { soldiers: 0, broken: 0 }, evidence: day - 3, kit: null, armed: true, at: null, ended: null })); g.story.start(false); return { day: g.story.day, foes: g.enemies.alive(), t: !!g.story.target() }; }, day);
+      const d4 = await jump(4), d5 = await jump(5), d6 = await jump(6);
+      check('이야기: 4·5·6일차 열기', d4.day === 4 && d5.day === 5 && d6.day === 6 && d4.foes >= 4 && d6.foes >= 8 && d6.t, JSON.stringify([d4, d5, d6]));
+      const boss = await page.evaluate(() => { const g = __game, b = g.enemies.list.find(e => e.kind === 'boss'); g.enemies.damage(b, 999); return { sur: b.surrender, dead: b.dead }; });
+      const bp = await page.evaluate(() => { const b = __game.enemies.list.find(e => e.kind === 'boss'); return [b.pos.x + 1, b.pos.z]; });
+      await tp(...bp); await sleep(800);
+      await page.keyboard.press('KeyF'); await sleep(300);
+      const tw = await page.evaluate(() => { const t = __game.story.sites.tower; return [t.x + 2, t.z]; });
+      await tp(...tw);
+      await page.waitForFunction(() => __game.story.overlay === 'choice', null, { timeout: 20000 }).catch(() => {});
+      const ch = await page.evaluate(() => __game.story.overlay);
+      await page.evaluate(() => [...document.querySelectorAll('#hideout .btn')].find(b => b.textContent.includes('살려')).click());
+      const end = await page.evaluate(() => ({ ov: __game.story.overlay, k: document.querySelector('#news .kicker')?.textContent }));
+      check('이야기: 최정훈 항복 → 생포 → 송신탑 → 결말', boss.sur && !boss.dead && ch === 'choice' && end.ov === 'end' && end.k.includes('진실'), JSON.stringify({ boss, ch, end }));
       await page.evaluate(() => { __game.story.stop(); localStorage.clear(); });
     }
 
