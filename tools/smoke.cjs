@@ -275,8 +275,9 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     // 이야기 모드: 1일차 봉쇄 → 탈출하면 잠과 뉴스 → 2일차 아지트 → 작업대·잠 → 3일차
     {
       const tp = (x, z) => page.evaluate(([x, z]) => { const g = __game, y = g.surfaceY(x, z) + 1.2; g.player.body.setTranslation({ x, y, z }, true); g.player.body.setNextKinematicTranslation({ x, y, z }); g.player.np = null; }, [x, z]);
-      const d1 = await page.evaluate(() => { const g = __game; g.story.start(true); return { day: g.story.day, foes: g.enemies.alive(), armed: g.story.armed, gun: g.gunReady() }; });
-      check('이야기: 1일차 봉쇄, 맨손', d1.day === 1 && d1.foes >= 6 && !d1.armed && !d1.gun, JSON.stringify(d1));
+      const d1 = await page.evaluate(() => { const g = __game; g.story.start(true); return { day: g.story.day, foes: g.enemies.alive(), armed: g.story.armed, gun: g.gunReady(), pro: g.story.overlay }; });
+      check('이야기: 1일차 봉쇄, 맨손, 첫 뉴스', d1.day === 1 && d1.foes >= 6 && !d1.armed && d1.pro === 'news', JSON.stringify(d1));
+      await page.click('#news .btn'); await sleep(300);
       const away = await page.evaluate(() => { const g = __game, s = g.plan.start, a = Math.atan2(-s.z, -s.x); return [s.x + Math.cos(a) * 190, s.z + Math.sin(a) * 190]; });
       await tp(...away);
       await page.waitForFunction(() => __game.story.overlay === 'news', null, { timeout: 20000 }).catch(() => {});

@@ -271,6 +271,17 @@ export function makeStory(ctx) {
     newsEl.classList.add('on'); overlay = 'news'; ctx.unlock();
   }
 
+  // 오프닝 뒤 첫 아침: 왜 집 둘레에 군인이 있는지 뉴스로 알려 준다
+  function prologue() {
+    const b = newsEl.firstChild;
+    b.innerHTML = `<div class="kicker">1일차 아침</div><div class="lines"><p>꿈이 아니었다. 거실 바닥에 그 남자가 종잇장처럼 구겨진 채 굳어 있었다. 그의 무전기가 지직거렸다. "표본 상태 확인 후 이송. 숨은 상관없다."</p><p>가족은 새벽에 처가로 보냈다. 창밖으로 군용 트럭이 섰다.</p></div>
+      <div class="paper"><div class="mast">해무 일보 · 속보</div><h3>해무도 주택서 신원 불명 남성 숨진 채 발견… 세린첨단물성 연구원 한모 씨 수배</h3><p>군은 생물 테러 가능성을 이유로 해무도를 봉쇄했다. 회사는 "한씨가 연구 시료를 무단 반출했다"고 밝혔다.</p></div>`;
+    const go = $('button', { className: 'btn primary' }, '1일차 <small>아파트 탈출</small>');
+    go.onclick = () => { newsEl.classList.remove('on'); overlay = null; ctx.lock(); };
+    b.append(go);
+    newsEl.classList.add('on'); overlay = 'news'; ctx.unlock();
+  }
+
   // ---------- 결말 ----------
   function ending(kill) {
     const bad = bloody();
@@ -340,7 +351,7 @@ export function makeStory(ctx) {
     sites,
     saved() { const s = load(); return s && !s.ended ? s : null; },
     // 새로 시작하거나(fresh) 저장한 날의 아침부터
-    start(newGame) { on = true; S = (!newGame && load()) || fresh(); if (S.ended) S = fresh(); beginDay(); },
+    start(newGame) { on = true; S = (!newGame && load()) || fresh(); if (S.ended) S = fresh(); beginDay(); if (S.day === 1 && newGame) prologue(); },
     retry() { if (!on) return; S = load() || fresh(); beginDay(false); },
     leave() { if (overlay === 'hideout') closeOverlay(); },
     stop() { on = false; run = null; clearMarks(); objEl.innerHTML = ''; cctv.classList.remove('on'); closeOverlay(); },

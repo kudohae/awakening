@@ -321,12 +321,12 @@ body.cine .hud,body.cine #cross,body.cine #fx{display:none!important}
     at(15.0, () => say('아내', '여보, 문 잠갔지…?', 1.1));
     at(16.2, () => { hush(); sfx.kick(false); st.shake = 0.9; st.bulge = 1; st.flicker = 0.5; jolt(0.25); st.dread = 0.6; });
     at(16.9, breakIn);
-    at(17.25, () => say('강도', '움직이지 마!!', 1.2, 'r shout'));
-    at(19.2, () => say('강도', '소리 내면 다 죽어.', 1.6, 'r'));
-    at(21.0, () => { st.loom = 1; say('강도', '너.', 0.8, 'r'); sfx.heartbeat(false); sfx.heartbeat(true, 380); });
-    at(22.1, () => say('강도', '이걸로 네 마누라랑 애들 묶어.', 2.1, 'r'));
+    at(17.25, () => say('괴한', '움직이지 마!!', 1.2, 'r shout'));
+    at(19.2, () => say('괴한', '소리 내면 다 죽어.', 1.6, 'r'));
+    at(21.0, () => { st.loom = 1; say('괴한', '너.', 0.8, 'r'); sfx.heartbeat(false); sfx.heartbeat(true, 380); });
+    at(22.1, () => say('괴한', '이걸로 네 마누라랑 애들 묶어.', 2.1, 'r'));
     at(23.4, () => { st.reach = 0; });
-    at(24.3, () => { say('강도', '받아!!', 1.4, 'r shout'); st.shake = 0.5; showHint(); });
+    at(24.3, () => { say('괴한', '받아!!', 1.4, 'r shout'); st.shake = 0.5; showHint(); });
   }
   // 문이 터져 나가고, 차가운 빛을 등진 그림자가 곧장 달려든다
   function breakIn() {
@@ -458,7 +458,7 @@ body.cine .hud,body.cine #cross,body.cine #fx{display:none!important}
       if (st.nagT > 2.9) {
         st.nagT = 0;
         const lines = ['빨리!!', '안 들려?! 받으라고!', '셋.', '둘.', '하나.'], n = st.nag++ % lines.length;
-        say('강도', lines[n], 1.6, n < 2 ? 'r shout' : 'r'); st.shake = n < 2 ? 0.8 : 0.35; sfx.stab(0.35); jolt(0.3);
+        say('괴한', lines[n], 1.6, n < 2 ? 'r shout' : 'r'); st.shake = n < 2 ? 0.8 : 0.35; sfx.stab(0.35); jolt(0.3);
       }
     }
     // 문이 벌컥
