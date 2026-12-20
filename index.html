@@ -148,6 +148,10 @@ body.multi #newCity,body.multi #multi,body.multi #newCity2,body.multi #retry2{di
 #pause .col{width:min(380px,90vw);margin-left:9vw}
 #pause h2{font:64px/1 var(--title);margin:0 0 6px}
 #pause p{color:var(--dim);margin:0 0 22px}
+#settings{margin:6px 0 12px;padding:10px 12px;background:rgba(255,255,255,.05);font-size:13px;color:#c9d4dc}
+#settings label{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:4px 0}
+#settings input[type=range]{width:170px;accent-color:#59f0d0}
+#settings select{background:#11161a;color:#e8eef2;border:1px solid #3a4148;padding:3px 6px}
 
 /* 죽음 */
 #dead{background:radial-gradient(ellipse at center,rgba(80,0,0,.25),rgba(15,0,0,.88));align-items:center;justify-content:center;text-align:center;animation:fadein .8s}
@@ -184,8 +188,10 @@ body.multi #newCity,body.multi #multi,body.multi #newCity2,body.multi #retry2{di
   <div><span>✊ 내려치기</span><span>균열</span></div>
   <div><span>✋ 밀기</span><span>충격파</span></div>
   <div><span>🖕 들이대기</span><span>재</span></div>
+  <div><span>🤘 뿔 손</span><span>느린 시간(7)</span></div>
   <h4>두 손</h4>
   <div><span>✋✋ 두 손 들기</span><span>이동(마우스 시점)</span></div>
+  <div><span>🤘🤘 두 손 뿔</span><span>시간 정지(8)</span></div>
   <h4>총(손을 내렸을 때)</h4>
   <div><span>좌클릭 · 우클릭</span><span>쏘기 · 조준</span></div>
   <div><span><kbd>R</kbd> · <kbd>T</kbd></span><span>탄창 빼기 · 넣기</span></div>
@@ -269,6 +275,12 @@ body.multi #newCity,body.multi #multi,body.multi #newCity2,body.multi #retry2{di
     <h2>멈춤</h2>
     <p id="pauseText">세상은 숨을 죽이고 기다린다.</p>
     <button class="btn primary" id="resume">계속하기</button>
+    <div id="settings">
+      <label>마우스 감도<input type="range" id="setSens" min="0.3" max="3" step="0.05"></label>
+      <label>소리 크기<input type="range" id="setVol" min="0" max="1" step="0.05"></label>
+      <label>그림<select id="setGfx"><option value="2">선명하게</option><option value="1">보통</option><option value="0.7">가볍게</option></select></label>
+      <label>마우스 상하 반전<input type="checkbox" id="setInvY"></label>
+    </div>
     <button class="btn" id="howtoBtn2">손짓 익히기</button>
     <button class="btn" id="retry2">이 섬 처음부터</button>
     <button class="btn" id="newCity2">다른 섬으로</button>
@@ -287,6 +299,6 @@ body.multi #newCity,body.multi #multi,body.multi #newCity2,body.multi #retry2{di
     </div>
   </div>
 </div>
-<script type="module" src="main.js?v=23"></script>
+<script type="module" src="main.js?v=25"></script>
 </body>
 </html>

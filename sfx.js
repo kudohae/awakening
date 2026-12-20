@@ -1,5 +1,8 @@
 // 효과음: 파일 없이 코드로 합성한다(웹 오디오). 첫 클릭/키 입력 뒤에 소리가 켜진다.
 let ctx = null, bus, lp, master, white, brown, cam = null;
+let vol = null, volWant = 1;
+// 설정의 소리 크기(0~1). 소리가 아직 켜지지 않았으면 켤 때 쓴다
+export function setVolume(v) { volWant = v; if (vol) vol.gain.setTargetAtTime(v, ctx.currentTime, 0.05); }
 let paused = false, under = false, slow = false;
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const rnd = (a, b) => a + Math.random() * (b - a);
@@ -11,7 +14,8 @@ function init() {
   lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 20000; lp.Q.value = 0.5;
   master = ctx.createGain(); master.gain.value = 0.9;
   bus = ctx.createGain();
-  bus.connect(lp); lp.connect(comp); comp.connect(master); master.connect(ctx.destination);
+  vol = ctx.createGain(); vol.gain.value = volWant;
+  bus.connect(lp); lp.connect(comp); comp.connect(master); master.connect(vol); vol.connect(ctx.destination);
   const n = ctx.sampleRate * 2;
   white = ctx.createBuffer(1, n, ctx.sampleRate);
   brown = ctx.createBuffer(1, n, ctx.sampleRate);

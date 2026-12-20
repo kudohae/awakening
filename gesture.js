@@ -5,8 +5,8 @@ const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 // 손 모양은 넷: 주먹, 편 손, 검지, 엄지척. 마법은 손 모양이 "바뀌는 순간" 또는 손이 "얼마나 움직였나"로 나간다.
 // 빠르기는 보지 않는다(빠르게 움직이면 카메라가 손을 놓치기 때문).
 // 오른손은 부순다. 왼손은 붙잡는다(물체를 쥐면 염력, 허공을 쥐면 시간). 왼손을 펴 들고 있으면 시간이 느려진다.
-export const FIST = 0, OPEN = 1, INDEX = 2, THUMB = 3, MIDDLE = 4;
-export const POSE_NAMES = ['주먹', '편 손', '검지', '엄지척', '중지'];
+export const FIST = 0, OPEN = 1, INDEX = 2, THUMB = 3, MIDDLE = 4, HORN = 5;
+export const POSE_NAMES = ['주먹', '편 손', '검지', '엄지척', '중지', '뿔'];
 const CRUMPLE_WAIT = 180;   // 편 손→주먹이 사실은 엄지척으로 가는 중일 수 있어 잠깐 지켜본다(ms)
 const TIP_TRIM = 180;       // 검지를 접는 동안 손끝이 휘는 부분은 절단선에서 뺀다(ms)
 export const CHARGE_MIN = 0.4, CHARGE_FULL = 2.0;   // 주먹을 쥐고 있으면 힘이 모인다(초)
@@ -20,6 +20,7 @@ export function classify(w, lm) {
   const i = ext(8, 6), m = ext(12, 10), r = ext(16, 14), p = ext(20, 18);
   const n = i + m + r + p, size = d(0, 9);
   if (n >= 3) return OPEN;
+  if (i && p && !m && !r) return HORN;   // 검지와 새끼만 편 뿔 손: 시간을 늦춘다(main.js)
   if (i && !r && !p) return INDEX;
   if (m && !i && !r && !p) return MIDDLE;
   if (n === 0) {

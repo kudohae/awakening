@@ -249,7 +249,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
       // 마법(재)을 사람에게
       await page.evaluate(() => { __game.player.hp = 100; });
       await put(8);
-      await page.keyboard.press('Digit6');
+      await page.evaluate(() => { const g = __game, e = g.enemies.list[0]; g.camera.lookAt(e.pos.x, e.pos.y + 1.1, e.pos.z); g.camera.updateMatrixWorld(); g.cast('ash', { at: { x: 0, y: 0 } }); });
       await page.waitForFunction(() => __game.enemies.list[0]?.dead, null, { timeout: 10000 }).catch(() => {});
       const ash = await page.evaluate(() => { const e = __game.enemies.list[0]; return { dead: e.dead, how: e.how }; });
       check('적: 재 마법', ash.dead && ash.how === 'ash', JSON.stringify(ash));

@@ -3,7 +3,7 @@
 import * as THREE from 'three';
 import { ConvexHull } from 'three/addons/math/ConvexHull.js';
 import { loadKit, facadeMaterial, STYLES } from './kit.js';
-import * as sfx from './sfx.js?v=5';
+import * as sfx from './sfx.js?v=6';
 import { makeOpening } from './opening.js?v=4';
 import { makeCity, CELL, CURB, polyLen, pointAt, slicePoly, offsetPoly, inside } from './city.js';
 import { planBuses, DOOR_AHEAD } from './buses.js?v=3';
@@ -14,7 +14,7 @@ import { makeWorkbench } from './workbench.js?v=2';
 import { makeEnemies } from './enemies.js?v=2';
 import { makeStory } from './story.js?v=2';
 import { ATTACH, enemyDrop, crateDrop } from './gun.js';
-import { makeHands, classify, handScreen, toNdc, FIST, OPEN, INDEX, THUMB, MIDDLE, POSE_NAMES, CHARGE_MIN, CHARGE_FULL } from './gesture.js';
+import { makeHands, classify, handScreen, toNdc, FIST, OPEN, INDEX, THUMB, MIDDLE, HORN, POSE_NAMES, CHARGE_MIN, CHARGE_FULL } from './gesture.js?v=2';
 import RAPIER from 'https://cdn.jsdelivr.net/npm/@dimforge/rapier3d-compat@0.14.0/rapier.es.js';
 
 await RAPIER.init();
@@ -424,7 +424,9 @@ const mirror = () => net.on && !net.host;
 // ---------- 렌더러 / 장면 ----------
 const canvas = $('view');
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
-renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+// 설정: 마우스 감도, 상하 반전, 소리 크기, 그림 선명도(픽셀 배율 상한). 이 브라우저에 남는다
+const settings = Object.assign({ sens: 1, invY: false, vol: 1, gfx: 2 }, (() => { try { return JSON.parse(localStorage.getItem('awakening.settings')) || {}; } catch { return {}; } })());
+renderer.setPixelRatio(Math.min(devicePixelRatio, settings.gfx));
 renderer.setSize(innerWidth, innerHeight);
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -2685,8 +2687,9 @@ addEventListener('keydown', e => {
     for (let i = 0; i <= 24; i++) { const t = i / 24 - 0.5; path.push(e.shiftKey ? { x: 0.04 * Math.sin(t * 9), y: t * 0.7 } : { x: t * 0.9, y: 0.05 + 0.06 * Math.sin(t * 8) }); }
     cast('cut', { path });
   }
-  if (LEFT_MAGIC && e.code === 'Digit7') { time.test = time.test === SLOW ? null : SLOW; toast(time.test === SLOW ? '시험: 느린 시간' : '시험: 시간 원래대로'); }
-  if (LEFT_MAGIC && e.code === 'Digit8') { time.test = time.test === 0 ? null : 0; toast(time.test === 0 ? '시험: 시간 정지' : '시험: 시간 원래대로'); }
+  // 웹캠 없이: 7은 느린 시간(뿔 손 하나), 8은 시간 정지(뿔 손 둘)
+  if (e.code === 'Digit7' && !net.on) { if (!story.allows('slow')) toast('몸이 아직 그 힘을 받아들이지 못한다'); else { time.test = time.test === SLOW ? null : SLOW; toast(time.test === SLOW ? '시간이 느려진다 — 몸이 먹힌다' : '시간이 다시 흐른다'); } }
+  if (e.code === 'Digit8' && !net.on) { if (!story.allows('stop')) toast('몸이 아직 그 힘을 받아들이지 못한다'); else { time.test = time.test === 0 ? null : 0; toast(time.test === 0 ? '시간이 멈춘다 — 몸이 빠르게 먹힌다' : '시간이 다시 흐른다'); } }
   if (LEFT_MAGIC && e.code === 'KeyL') toast('왼손과 오른손을 ' + (handsCtl.swap() ? '바꿔서 봄' : '원래대로 봄'));
   if (e.code === 'KeyE') ringBell();
   if (TEST_KEYS[e.code]) cast(TEST_KEYS[e.code], { at: { x: 0, y: 0 } });
@@ -2726,8 +2729,9 @@ addEventListener('mousemove', e => {
   if (mode !== 'move' || player.dead || paused || onTitle()) return;
   const locked = document.pointerLockElement === canvas;
   if (!locked && !(e.buttons & 1)) return;   // 잠기지 않았으면 끌어서라도 돌릴 수 있게
-  baseYaw -= e.movementX * 0.0022;
-  basePitch = clamp(basePitch - e.movementY * 0.0022, -1.45, 1.45);
+  const k = 0.0022 * settings.sens;
+  baseYaw -= e.movementX * k;
+  basePitch = clamp(basePitch - e.movementY * k * (settings.invY ? -1 : 1), -1.45, 1.45);
 });
 let toastTimer;
 function toast(msg) {
@@ -3037,6 +3041,14 @@ function updateTime(dt, now) {
   const leftUp = LEFT_MAGIC && mode === 'magic' && !player.dead && L && L.settled && now - L.seen < 300;
   let target = leftUp ? (L.timeHold ? 0 : SLOW) : 1;
   if (time.test !== null && !leftUp) target = time.test;
+  // 뿔 손: 한 손이면 느리게, 두 손이면 멈춘다. 몸이 먹힌다(체력이 닳고, 15 아래로는 못 쓴다)
+  const horns = net.on || player.dead || onTitle() ? 0 : [...hands.values()].filter(h => h.pose === HORN && now - h.seen < 300).length;
+  const want = horns >= 2 && story.allows('stop') ? 0 : horns && story.allows('slow') ? SLOW : 1;
+  if (want < 1) target = Math.min(target, want);
+  if (target < 0.9 && !paused && !story.overlay && !player.dead) {
+    if (player.hp <= 15) { target = 1; time.test = null; if (!time.spent) { time.spent = true; toast('몸이 버티지 못한다 — 시간이 다시 흐른다'); } }
+    else { player.hp -= dt * (target < 0.05 ? 6 : 2); player.hurtAt = performance.now(); time.spent = false; }
+  }
   time.punchCd -= dt;
   if (time.punchT > -0.5) time.punchT -= dt;
   if (time.punchT > 0) target = Math.min(target, 0.3);
@@ -3264,6 +3276,17 @@ for (const id of ['newCity', 'newCity2']) $(id).addEventListener('click', newSee
 for (const id of ['retry', 'retry2']) $(id).addEventListener('click', restart);
 for (const id of ['menuBtn', 'menuBtn2']) $(id).addEventListener('click', toMenu);
 $('resume').addEventListener('click', () => { setPaused(false); lockMouse(); });
+// 설정 칸: 값을 바꾸면 바로 적용하고 저장한다
+{
+  const ids = { sens: 'setSens', vol: 'setVol', gfx: 'setGfx', invY: 'setInvY' };
+  const apply = () => { sfx.setVolume(settings.vol); renderer.setPixelRatio(Math.min(devicePixelRatio, settings.gfx)); localStorage.setItem('awakening.settings', JSON.stringify(settings)); };
+  for (const [k, id] of Object.entries(ids)) {
+    const el = $(id); if (!el) continue;
+    if (el.type === 'checkbox') el.checked = settings[k]; else el.value = settings[k];
+    el.addEventListener('input', () => { settings[k] = el.type === 'checkbox' ? el.checked : +el.value; apply(); });
+  }
+  sfx.setVolume(settings.vol);
+}
 $('nocam').addEventListener('click', () => { $('handInfo').textContent = '웹캠 꺼짐'; enterGame(() => toast('웹캠 없이: 마법은 1~6 키, 총은 좌클릭')); });
 
 // ---------- 함께하기: 참여코드 넣기 ----------
@@ -3362,6 +3385,7 @@ function handColor(h, now) {
     return mix([255, 214, 150], [255, 80, 30], c);
   }
   if (h.pose === INDEX) return [255, 226, 122];
+  if (h.pose === HORN) return [196, 160, 255];
   if (h.pose === MIDDLE) return [220, 214, 204];
   return [170, 245, 255];
 }
