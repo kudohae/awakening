@@ -19,7 +19,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 (async () => {
   const server = spawn('python3', ['-m', 'http.server', String(PORT), '--bind', '127.0.0.1'], { cwd: ROOT, stdio: 'ignore' });
   await sleep(600);
-  const browser = await chromium.launch({ args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'] });
+  const browser = await chromium.launch({ args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist', '--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'] });
   const errors = [];
   try {
     const page = await browser.newPage({ viewport: { width: 800, height: 450 } });
@@ -146,10 +146,33 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     check('다시 시작하면 처음 모습', r.n === init.pieces && r.b === 0, `조각 ${r.n}(처음 ${init.pieces}), 부서짐 ${r.b}`);
 
     if (SHOT) await page.screenshot({ path: SHOT });
+    // 웹캠 경로: 크롬의 가짜 카메라(손이 없는 시험 화면)로 인식 모델 로딩, 카메라 프레임마다 인식, 측정판을 확인한다
+    if (!args.includes('--no-cam')) {
+      const cam = await browser.newPage({ viewport: { width: 800, height: 450 } });
+      cam.on('pageerror', e => errors.push('cam pageerror: ' + e.message));
+      cam.on('console', m => { if (m.type() === 'error') errors.push('cam console: ' + m.text()); });
+      await cam.goto(`http://127.0.0.1:${PORT}/index.html?seed=${SEED}`);
+      await cam.waitForFunction(() => window.__game?.pieces?.length > 0, null, { timeout: 90000 });
+      await cam.click('#go');
+      const ready = await cam.waitForSelector('#enter', { timeout: 120000 }).then(() => true).catch(() => false);
+      const st = await cam.evaluate(() => document.getElementById('status').textContent);
+      check('웹캠: 인식 모델 준비', ready, ready ? '' : st);
+      if (ready) {
+        await cam.click('#enter');
+        await cam.evaluate(() => __game.opening.finish());
+        await cam.keyboard.press('KeyV');
+        await sleep(6000);
+        const t = await cam.evaluate(() => document.getElementById('visStats').textContent);
+        const n = +(/인식 (\d+)\/s/.exec(t)?.[1] || 0);
+        check('웹캠: 인식이 돈다', n > 0, t);
+      }
+      await cam.close();
+    }
+
   } catch (e) {
     check('예외 없이 끝남', false, e.message.split('\n')[0]);
   } finally {
-    const real = errors.filter(e => !/favicon|net::ERR_|Failed to load resource/.test(e));
+    const real = errors.filter(e => !/favicon|net::ERR_|Failed to load resource|INFO: Created TensorFlow Lite/.test(e));   // 마지막 것은 MediaPipe가 error로 찍는 안내문
     check('콘솔 오류 없음', real.length === 0, real.slice(0, 5).join(' | '));
     await browser.close();
     server.kill();

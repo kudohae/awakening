@@ -8,6 +8,7 @@ import { makeOpening } from './opening.js?v=4';
 import { makeCity, CELL, CURB, polyLen, pointAt, slicePoly, offsetPoly, inside } from './city.js';
 import { planBuses, DOOR_AHEAD } from './buses.js?v=3';
 import { makeNet, randomCode, CODE_RE } from './net.js?v=2';
+import { makeHandLog } from './handlog.js';
 import { makeHands, classify, handScreen, toNdc, FIST, OPEN, INDEX, THUMB, MIDDLE, POSE_NAMES, CHARGE_MIN, CHARGE_FULL } from './gesture.js';
 import RAPIER from 'https://cdn.jsdelivr.net/npm/@dimforge/rapier3d-compat@0.14.0/rapier.es.js';
 
@@ -2601,6 +2602,11 @@ addEventListener('keydown', e => {
   if (e.code === 'KeyE') ringBell();
   if (TEST_KEYS[e.code]) cast(TEST_KEYS[e.code], { at: { x: 0, y: 0 } });
   if (e.code === 'KeyV') $('cam').classList.toggle('on');
+  if (e.code === 'F8') {   // 손 인식 녹화(랜드마크만). 끝내면 JSON 파일로 내려받는다
+    e.preventDefault();
+    if (!vision.ready) toast('웹캠을 켜야 녹화할 수 있다');
+    else { const on = handLog.toggleRec({ seed, w: video.videoWidth, h: video.videoHeight, screen: [innerWidth, innerHeight], q: location.search }); $('cam').classList.add('on'); toast(on ? '손 녹화 시작 — F8로 끝내기' : '손 녹화 파일을 내려받았다'); }
+  }
   if (e.code === 'KeyH') { head.enabled = !head.enabled; toast('머리 시점 ' + (head.enabled ? '켬' : '끔')); }
   if (e.code === 'KeyC') { head.neutral = null; head.calib = []; toast('정면을 보세요 — 기준 잡는 중'); }
   if (e.code === 'KeyI') { head.invert = !head.invert; toast('머리 좌우 ' + (head.invert ? '반전' : '원래대로')); }
@@ -2629,7 +2635,8 @@ function toast(msg) {
 }
 
 // ---------- 웹캠: 손 / 얼굴 (별도 일꾼에서 인식) ----------
-const vision = { worker: null, ready: false, busy: false, sentAt: 0 };
+const vision = { worker: null, ready: false, busy: false, sentAt: 0, streamed: false };
+const handLog = makeHandLog();
 const video = $('video');
 let lastVT = -1, faceTick = 0;
 const SLOW = 0.25;
@@ -2842,8 +2849,13 @@ function onVision(e) {
   if (m.error) { console.warn(m.error); return; }
   // 인식 결과가 '도착한' 시각을 기준으로 쓴다(보낸 시각을 쓰면 인식이 느린 컴퓨터에서 손이 늘 오래된 것으로 보여 화면에서 사라진다)
   const now = performance.now();
+  // 걸린 시간: 일꾼이 카메라에서 읽은 순간(절대 시각)부터, 또는 보낸 순간부터
+  handLog.result(m.hand, now, m.at ? performance.timeOrigin + now - m.at : now - m.t, m.cam);
   if (m.hand) { updateMode(now, processHands(m.hand, now)); drawCam(m.hand); }
   if (m.face) processFace(m.face, now);
+  // 다음 화면을 기다리지 않고 바로 다음 장을 보낸다. 게임이 느릴 때 인식 횟수가 화면 수에 묶이지 않는다
+  // (메인 스레드를 매 화면 40ms 쓰는 상황에서 초당 12회 → 23회, tools/vision-bench.html로 잼)
+  pumpVision(now);
 }
 function onTitle() { return document.body.classList.contains('title'); }
 let paused = false, wasLocked = false;
@@ -2890,12 +2902,22 @@ async function startVision() {
     await video.play();
     say('손 인식 모델을 깨우는 중… (처음엔 10~30초)', true);
     const w = new Worker('vision-worker.js');
-    const ready = await new Promise(res => { w.onmessage = ev => res(ev.data); w.onerror = ev => res({ type: 'error', msg: ev.message }); w.postMessage({ type: 'init', delegate: new URLSearchParams(location.search).has('gpu') ? 'GPU' : 'CPU' }); });
+    const ready = await new Promise(res => { w.onmessage = ev => res(ev.data); w.onerror = ev => res({ type: 'error', msg: ev.message }); const q = new URLSearchParams(location.search), num = (k, d) => (q.has(k) && Number.isFinite(+q.get(k)) ? +q.get(k) : d); w.postMessage({ type: 'init', delegate: q.has('gpu') ? 'GPU' : 'CPU', det: num('det', 0.6), pres: num('pres', 0.5), track: num('track', 0.5) }); });
     if (ready.type !== 'ready') throw new Error(ready.msg || '인식 일꾼을 시작하지 못함');
     console.info('손 인식:', ready.delegate);
     w.onmessage = onVision;
     vision.worker = w;
     vision.ready = true;
+    // ?stream: 카메라 영상을 일꾼에게 넘겨 일꾼이 읽게 한다(시험용). 크롬은 넘긴 영상을 메인 스레드를 거쳐 전달하므로
+    // 게임이 메인 스레드를 오래 쓰면 오히려 느려진다(tools/vision-bench.html로 잼). 그래서 기본은 화면마다 한 장씩 보낸다
+    if ('MediaStreamTrackProcessor' in window && new URLSearchParams(location.search).has('stream')) {
+      try {
+        const proc = new MediaStreamTrackProcessor({ track: stream.getVideoTracks()[0].clone() });
+        w.postMessage({ type: 'stream', readable: proc.readable }, [proc.readable]);
+        vision.streamed = true;
+      } catch (err) { console.warn('카메라 영상을 일꾼에게 넘기지 못함:', err); }
+    }
+    console.info('손 인식 방식:', vision.streamed ? '일꾼이 카메라를 직접 읽음' : '화면마다 한 장씩');
     // 마우스를 잡으려면 클릭이 한 번 필요해서, 준비가 끝나면 "들어가기"를 누르게 한다
     say('');
     const menu = $('menu');
@@ -2915,11 +2937,13 @@ async function startVision() {
   }
 }
 function pumpVision(now) {
-  if (!vision.ready) return;
+  if (!vision.ready || vision.streamed) return;
   if (vision.busy && now - vision.sentAt > 600) vision.busy = false;
   if (vision.busy || video.readyState < 2 || video.currentTime === lastVT) return;
   lastVT = video.currentTime;
   vision.busy = true;
+  // 인식 모델은 시각이 늘 앞으로만 가야 한다(rAF 시각과 결과 도착 시각이 섞여 들어온다)
+  now = Math.max(performance.now(), vision.sentAt + 1);
   vision.sentAt = now;
   const wantFace = head.enabled && (faceTick++ % 2 === 0);
   createImageBitmap(video).then(bm => vision.worker.postMessage({ type: 'frame', bitmap: bm, t: now, face: wantFace }, [bm])).catch(() => { vision.busy = false; });
@@ -3006,6 +3030,7 @@ function drawCam(res) {
     camCtx.stroke();
   });
   $('handInfo').textContent = hands.size ? [...hands.values()].map(h => (h.side === 'L' ? '왼손 ' : '오른손 ') + (h.pose >= 0 ? POSE_NAMES[h.pose] : '?')).join(' · ') : '손이 안 보임';
+  $('visStats').textContent = handLog.text(performance.now());
 }
 
 // ---------- 2D 겹침 화면 ----------

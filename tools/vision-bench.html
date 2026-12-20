@@ -1,0 +1,79 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>손 인식 측정</title>
+<style>body{font:14px/1.6 sans-serif;margin:20px;background:#111;color:#ddd}video{width:320px;transform:scaleX(-1)}pre{white-space:pre-wrap}</style>
+<p>게임 없이 손 인식만 돌려서 방식별 속도를 잰다. 각 방식 10초씩. <code>?pres=0.5&amp;det=0.6</code>로 기준을, <code>?load=40</code>으로 게임처럼 매 화면 메인 스레드를 40ms씩 붙잡게 할 수 있다.</p>
+<button id="go">측정 시작</button>
+<video id="v" playsinline muted></video>
+<pre id="out"></pre>
+<script type="module">
+const out = document.getElementById('out'), video = document.getElementById('v');
+const log = t => { out.textContent += t + '\n'; console.log(t); };
+const q = new URLSearchParams(location.search), num = (k, d) => (q.has(k) ? +q.get(k) : d);
+async function worker() {
+  const w = new Worker('../vision-worker.js');
+  const r = await new Promise(res => { w.onmessage = e => res(e.data); w.postMessage({ type: 'init', delegate: q.has('gpu') ? 'GPU' : 'CPU', det: num('det', 0.6), pres: num('pres', 0.5), track: num('track', 0.5) }); });
+  if (r.type !== 'ready') throw new Error(r.msg);
+  return w;
+}
+function stats(name, res, ms, t0) {
+  const sec = (performance.now() - t0) / 1000, hand = res.filter(Boolean).length;
+  ms.sort((a, b) => a - b);
+  log(`${name}: 인식 ${(res.length / sec).toFixed(1)}/s, 손 보임 ${hand}/${res.length}, 걸린 시간 중앙 ${ms[ms.length >> 1]?.toFixed(0)}ms / 상위10% ${ms[Math.floor(ms.length * 0.9)]?.toFixed(0)}ms`);
+}
+async function perFrame(w, mode, eager) {
+  // 메인에서 한 장씩 ImageBitmap으로 보낸다(rAF마다, 바쁘면 건너뜀). eager: 결과가 오자마자 다음 장도 보낸다
+  const res = [], ms = [], t0 = performance.now();
+  let busy = false, last = -1, sent = 0;
+  const send = () => {
+    if (busy || video.readyState < 2 || video.currentTime === last) return;
+    last = video.currentTime; busy = true; const t = Math.max(performance.now(), sent + 1); sent = t;
+    createImageBitmap(video).then(bm => w.postMessage({ type: 'frame', bitmap: bm, t }, [bm]));
+  };
+  w.onmessage = e => { const m = e.data; if (m.type !== 'result') return; busy = false; res.push(m.hand?.landmarks?.length > 0); ms.push(performance.now() - m.t); if (eager) send(); };
+  await new Promise(done => {
+    const tick = () => {
+      if (performance.now() - t0 > 10000) return done();
+      send();
+      requestAnimationFrame(tick);
+    };
+    tick();
+  });
+  stats(mode, res, ms, t0);
+}
+async function streamed(w, stream, mode) {
+  const res = [], ms = [], t0 = performance.now();
+  w.onmessage = e => { const m = e.data; if (m.type !== 'result') return; res.push(m.hand?.landmarks?.length > 0); ms.push(performance.timeOrigin + performance.now() - m.at); };
+  const proc = new MediaStreamTrackProcessor({ track: stream.getVideoTracks()[0].clone() });
+  w.postMessage({ type: 'stream', readable: proc.readable }, [proc.readable]);
+  await new Promise(r => setTimeout(r, 10000));
+  stats(mode, res, ms, t0);
+  w.terminate();
+}
+async function inWorker(w, stream, mode) {
+  const res = [], ms = [], t0 = performance.now();
+  let ok = null;
+  w.onmessage = e => { const m = e.data; if (m.type === 'track') { ok = m; return; } if (m.type !== 'result') return; res.push(m.hand?.landmarks?.length > 0); ms.push(performance.timeOrigin + performance.now() - m.at); };
+  const tr = stream.getVideoTracks()[0].clone();
+  try { w.postMessage({ type: 'track', track: tr }, [tr]); } catch (err) { log(mode + ': 트랙을 넘기지 못함 — ' + err.message); w.terminate(); return; }
+  await new Promise(r => setTimeout(r, 10000));
+  if (ok && !ok.ok) log(mode + ': 일꾼에서 열지 못함 — ' + ok.msg); else stats(mode, res, ms, t0);
+  w.terminate();
+}
+// 게임 흉내: 매 화면마다 메인 스레드를 load ms 동안 붙잡는다
+const LOAD = num('load', 0);
+if (LOAD) { const spin = () => { const t = performance.now(); while (performance.now() - t < LOAD); requestAnimationFrame(spin); }; requestAnimationFrame(spin); }
+document.getElementById('go').onclick = async () => {
+  const stream = await navigator.mediaDevices.getUserMedia({ video: { width: 640, height: 480, frameRate: { ideal: 60 }, facingMode: 'user' }, audio: false });
+  video.srcObject = stream; await video.play();
+  const s = stream.getVideoTracks()[0].getSettings();
+  log(`카메라 ${s.width}x${s.height} ${s.frameRate}fps, 메인 스레드 부하 ${LOAD}ms/화면`);
+  const w1 = await worker(); await perFrame(w1, '화면마다 한 장씩'); w1.terminate();
+  const w0 = await worker(); await perFrame(w0, '화면마다 + 결과 오면 바로 다음 장', true); w0.terminate();
+  if ('MediaStreamTrackProcessor' in window) { const w2 = await worker(); await streamed(w2, stream, '메인에서 연 영상을 일꾼에게 넘김'); }
+  else log('이 브라우저는 메인에서 영상을 열어 넘기는 방식을 못 쓴다');
+  const w3 = await worker(); await inWorker(w3, stream, '일꾼이 카메라 트랙을 직접 엶');
+  log('끝');
+  window.__done = true;
+};
+</script>
