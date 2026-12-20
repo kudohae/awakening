@@ -8,10 +8,14 @@ const BLOODY = { soldiers: 6, broken: 120 };   // 이 선을 넘으면 뉴스가
 const UNLOCK = { explode: 3, quake: 3, wave: 4 };  // 날짜별로 몸이 받아들이는 힘(그 전엔 못 쓴다)
 
 const CSS = `
-#obj{position:fixed;left:18px;top:16px;font:15px/1.45 var(--title,sans-serif);color:#e8e2d6;text-shadow:0 1px 2px #000;pointer-events:none;max-width:46vw}
+#obj{position:fixed;left:18px;top:62px;font:15px/1.45 var(--title,sans-serif);color:#e8e2d6;text-shadow:0 1px 2px #000;pointer-events:none;max-width:46vw}
 #obj b{color:#ffcf7a;font-weight:normal;letter-spacing:.08em;margin-right:8px}
 #obj small{display:block;color:#b9b3a8;font-size:12px}
 body.title #obj,body.nohud #obj{display:none}
+#cctv{position:fixed;left:18px;top:118px;width:220px;height:244px;background:rgba(6,10,8,.78);border:1px solid #3d5a48;display:none;pointer-events:none}
+#cctv.on{display:block}
+#cctv div{font:11px/1 var(--title,sans-serif);letter-spacing:.2em;color:#7fdc9c;padding:6px 8px 4px}
+body.title #cctv,body.nohud #cctv{display:none!important}
 .story-screen{position:fixed;inset:0;z-index:30;display:none;align-items:center;justify-content:center;background:rgba(6,7,9,.86);color:#e8e2d6;font:15px/1.6 var(--title,sans-serif)}
 .story-screen.on{display:flex}
 .story-screen .box{width:min(620px,92vw)}
@@ -37,6 +41,25 @@ export function makeStory(ctx) {
   const objEl = $('div', { id: 'obj', className: 'hud' }); document.body.append(objEl);
   const scr = id => { const e = $('div', { id, className: 'story-screen' }); e.append($('div', { className: 'box' })); document.body.append(e); return e; };
   const hideEl = scr('hideout'), newsEl = scr('news');
+  // 1일차: 아파트 관리실 감시 화면. 집 가까이 있는 동안 둘레 군인의 자리와 보는 쪽을 보여 준다
+  const cctv = $('div', { id: 'cctv' }, '<div>관리실 CCTV · REC</div>'), cv = $('canvas', { width: 220, height: 220 }); cctv.append(cv); document.body.append(cctv);
+  const g2 = cv.getContext('2d');
+  function drawCctv(me) {
+    const R = 80, k = 100 / R, cx = 110, cy = 110, X = x => cx + (x - home.x) * k, Y = z => cy + (z - home.z) * k;
+    g2.fillStyle = '#07100b'; g2.fillRect(0, 0, 220, 220);
+    g2.strokeStyle = 'rgba(127,220,156,.18)'; for (let r = 25; r <= 100; r += 25) { g2.beginPath(); g2.arc(cx, cy, r, 0, 6.283); g2.stroke(); }
+    for (const e of ctx.enemies.list) {
+      if (e.dead) continue;
+      const x = X(e.pos.x), y = Y(e.pos.z); if (Math.hypot(x - cx, y - cy) > 108) continue;
+      const a = Math.atan2(Math.cos(e.yaw), Math.sin(e.yaw)), L = e.state === 'combat' ? 0 : 22;
+      g2.fillStyle = e.state === 'idle' ? 'rgba(255,90,70,.16)' : 'rgba(255,200,70,.22)';
+      g2.beginPath(); g2.moveTo(x, y); g2.arc(x, y, L, a - 0.65, a + 0.65); g2.closePath(); g2.fill();
+      g2.fillStyle = e.state === 'combat' ? '#ffd04a' : '#ff5a46'; g2.fillRect(x - 2, y - 2, 4, 4);
+    }
+    g2.fillStyle = '#59f0d0'; g2.beginPath(); g2.arc(X(me.x), Y(me.z), 3, 0, 6.283); g2.fill();
+    g2.fillStyle = 'rgba(127,220,156,.7)'; g2.font = '10px sans-serif'; g2.fillText('북', cx - 5, 11);
+    if ((performance.now() / 500 | 0) % 2) { g2.fillStyle = '#ff3b30'; g2.beginPath(); g2.arc(208, 10, 3.5, 0, 6.283); g2.fill(); }
+  }
 
   let on = false, S = null, run = null, overlay = null;
   const marks = new THREE.Group(); ctx.scene.add(marks);
@@ -123,7 +146,7 @@ export function makeStory(ctx) {
       setup() {
         guards(home, 9, ['soldier'], 30, 62);
         ctx.toast('집 둘레가 봉쇄됐다. 감시가 빈 틈으로 빠져나가야 한다.');
-        return [{ kind: 'leave', text: '봉쇄선 밖으로', sub: '앉으면(C) 덜 보인다. 벽을 뚫고 X로 차서 길을 낸다', at: home, r: 170 }];
+        return [{ kind: 'leave', text: '봉쇄선 밖으로', sub: '집 앞에서는 관리실 CCTV로 군인이 보는 쪽이 보인다. 앉으면(C) 덜 보이고, 벽을 뚫어 X로 차면 길이 난다', at: home, r: 170 }];
       },
       night: '그날 밤, 공사장 컨테이너 안에서 눈을 붙였다.',
     },
@@ -283,7 +306,9 @@ export function makeStory(ctx) {
     if (s.follow && run.boss && run.beam) run.beam.position.set(run.boss.pos.x, run.boss.pos.y, run.boss.pos.z);
     if (s.follow && run.boss) { s.at = run.boss.pos; if (run.boss.surrender && !run.knelt) { run.knelt = true; ctx.toast('최정훈이 무릎을 꿇었다 — 다가가서 F'); } }
     const d = dist(me, s.at);
-    if (s.kind === 'leave' && d > s.r) { const D = DAYS[S.day]; run.i++; show(); sleep(D.night); return; }
+    const watch = S.day === 1 && s.kind === 'leave' && dist(me, home) < 22;
+    cctv.classList.toggle('on', watch); if (watch) drawCctv(me);
+    if (s.kind === 'leave' && d > s.r) { cctv.classList.remove('on'); const D = DAYS[S.day]; run.i++; show(); sleep(D.night); return; }
     if (s.kind === 'tower' && d < s.r) { run.i++; show(); choice(); return; }
     objEl.innerHTML = `<b>${S.day}일차</b>${s.text} — ${s.kind === 'leave' ? `${Math.max(0, Math.round(s.r - d))}m 남음` : `${Math.round(d)}m`}${s.sub ? `<small>${s.sub}</small>` : ''}`;
   }
@@ -317,7 +342,7 @@ export function makeStory(ctx) {
     start(newGame) { on = true; S = (!newGame && load()) || fresh(); if (S.ended) S = fresh(); beginDay(); },
     retry() { if (!on) return; S = load() || fresh(); beginDay(false); },
     leave() { if (overlay === 'hideout') closeOverlay(); },
-    stop() { on = false; run = null; clearMarks(); objEl.innerHTML = ''; closeOverlay(); },
+    stop() { on = false; run = null; clearMarks(); objEl.innerHTML = ''; cctv.classList.remove('on'); closeOverlay(); },
     arm() { if (!on || S.armed) return false; S.armed = true; ctx.toast('군인의 소총을 빼앗았다 — 탄창은 덜 차 있다. 빈 탄창은 G를 누르고 있으면 채운다'); return true; },
     allows(kind) { return !on || !UNLOCK[kind] || S.day >= UNLOCK[kind]; },
     benchHere() { return !on || overlay === 'hideout'; },

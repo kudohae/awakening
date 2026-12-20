@@ -12,7 +12,7 @@ import { makeHandLog } from './handlog.js';
 import { makeGunplay } from './gunplay.js?v=4';
 import { makeWorkbench } from './workbench.js?v=2';
 import { makeEnemies } from './enemies.js?v=2';
-import { makeStory } from './story.js';
+import { makeStory } from './story.js?v=2';
 import { ATTACH, enemyDrop, crateDrop } from './gun.js';
 import { makeHands, classify, handScreen, toNdc, FIST, OPEN, INDEX, THUMB, MIDDLE, POSE_NAMES, CHARGE_MIN, CHARGE_FULL } from './gesture.js';
 import RAPIER from 'https://cdn.jsdelivr.net/npm/@dimforge/rapier3d-compat@0.14.0/rapier.es.js';
