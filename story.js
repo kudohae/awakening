@@ -129,15 +129,39 @@ export function makeStory(ctx) {
   }
   function clearMarks() { for (const c of marks.children.slice()) marks.remove(c); }
 
-  // ---------- 적 배치 ----------
-  function guards(at, n, kinds, R0, R1) {
-    for (let i = 0; i < n; i++) {
-      const a = i / n * Math.PI * 2 + Math.random() * 0.5, r = R0 + Math.random() * (R1 - R0);
-      // 건물 안에 서지 않게 가장 가까운 길 위로 옮긴다
-      const q = ctx.nearRoad(at.x + Math.cos(a) * r, at.z + Math.sin(a) * r).p, x = q.x + (Math.random() - 0.5) * 3, z = q.z + (Math.random() - 0.5) * 3;
-      if (!plan.onIsland(x, z)) continue;
-      ctx.enemies.spawn(kinds[i % kinds.length], new V3(x, ctx.surfaceY(x, z), z), { yaw: Math.atan2(x - at.x, z - at.z) + (Math.random() - 0.5) * 1.5 });   // 적의 앞은 (-sin, -cos): 가운데를 본다
+  // ---------- 적 배치: 임무 자료(초소·순찰·검문소·증원) ----------
+  // posts: 목표 둘레 r m에 n명이 서서 face('in' 가운데 / 'out' 바깥)를 살핀다
+  // patrols: 목표 둘레 r m를 k개 점으로 도는 순찰조
+  // checkpoints: 길 위에 트럭을 세우고 양옆에 초병
+  // reinforce: 누군가 처음 싸우기 시작하고 after초 뒤 트럭으로 증원
+  const road = (x, z) => ctx.nearRoad(x, z);
+  const ground = q => new V3(q.x, ctx.surfaceY(q.x, q.z), q.z);
+  function deploy(c, m) {
+    for (const p of m.posts || []) for (let i = 0; i < p.n; i++) {
+      const a = (i + Math.random() * 0.4) / p.n * Math.PI * 2, q = road(c.x + Math.cos(a) * p.r, c.z + Math.sin(a) * p.r).p;
+      if (!plan.onIsland(q.x, q.z)) continue;
+      const yIn = Math.atan2(q.x - c.x, q.z - c.z);   // 적의 앞은 (-sin, -cos): 이 값이면 가운데를 본다
+      ctx.enemies.spawn(p.kind, ground(q), { post: true, yaw: p.face === 'out' ? yIn + Math.PI : yIn });
     }
+    for (const p of m.patrols || []) for (let j = 0; j < (p.n || 1); j++) {
+      const a0 = Math.random() * 6.28, route = [];
+      for (let k = 0; k < (p.k || 5); k++) { const a = a0 + (k / (p.k || 5)) * Math.PI * 2 * (j % 2 ? -1 : 1); route.push(ground(road(c.x + Math.cos(a) * p.r, c.z + Math.sin(a) * p.r).p)); }
+      ctx.enemies.spawn(p.kind, route[0].clone(), { route });
+    }
+    for (const k of m.checkpoints || []) {
+      const at = k.at || c, r = road(at.x, at.z), side = new V3(-r.dir.z, 0, r.dir.x);
+      ctx.parkTruck(r.p.clone().addScaledVector(side, -1.5), r.dir, k.black);
+      for (let i = 0; i < (k.n || 3); i++) {
+        const q = r.p.clone().addScaledVector(r.dir, 6 + i * 1.5).addScaledVector(side, i % 2 ? 2.5 : -2.5);
+        ctx.enemies.spawn(k.kind || 'soldier', ground(q), { post: true, yaw: Math.atan2(-r.dir.x, -r.dir.z) + (i % 2 ? Math.PI : 0) });
+      }
+      for (let i = -1; i <= 1; i++) { const b = box(1.6, 0.9, 0.3, i ? 0xcfcfcf : 0xc0392b); b.position.copy(ground(r.p.clone().addScaledVector(r.dir, 4.5).addScaledVector(side, i * 1.7))).y += 0.45; b.rotation.y = Math.atan2(r.dir.x, r.dir.z); marks.add(b); }
+    }
+    run.reinforce = m.reinforce || null;
+  }
+  function alarm() {
+    if (!on || !run || run.alarmT != null || !run.reinforce) return;
+    run.alarmT = run.reinforce.after ?? 18;
   }
 
   // 그날 아침에 들을 말(라디오 뒤에 이어서 자막으로)
@@ -149,7 +173,7 @@ export function makeStory(ctx) {
     1: {
       title: '아파트 탈출', start: () => home,
       setup() {
-        guards(home, 9, ['soldier'], 30, 62);
+        deploy(home, { posts: [{ kind: 'soldier', n: 5, r: 48, face: 'in' }], patrols: [{ kind: 'soldier', r: 30, n: 2 }, { kind: 'soldier', r: 70, k: 6 }], checkpoints: [{ at: { x: home.x + (sites.hide.x - home.x) * 0.25, z: home.z + (sites.hide.z - home.z) * 0.25 } }], reinforce: { n: 4, kind: 'soldier' } });
         tell('', '집 둘레가 봉쇄됐다. 감시가 빈 틈으로 빠져나가야 한다.');
         return [{ kind: 'leave', text: '봉쇄선 밖으로', sub: '집 앞에서는 관리실 CCTV로 군인이 보는 쪽이 보인다. 앉으면(C) 덜 보이고, 벽을 뚫어 X로 차면 길이 난다', at: home, r: 170 }];
       },
@@ -159,8 +183,8 @@ export function makeStory(ctx) {
       title: '아지트까지', start: () => S.at || home,
       setup() {
         const a = S.at || home, mid = { x: (a.x + sites.hide.x) / 2, z: (a.z + sites.hide.z) / 2 };
-        const r = ctx.nearRoad(mid.x, mid.z); ctx.parkTruck(r.p, r.dir);
-        guards(r.p, 4, ['soldier'], 4, 12); guards(sites.hide, 3, ['soldier'], 25, 45);
+        deploy(mid, { checkpoints: [{ n: 4 }], patrols: [{ kind: 'soldier', r: 25, n: 2 }] });
+        deploy(sites.hide, { patrols: [{ kind: 'soldier', r: 40, k: 6 }], posts: [{ kind: 'soldier', n: 2, r: 60, face: 'out' }], reinforce: { n: 3, kind: 'soldier' } });
         tell('무진(전화)', '야, 뉴스 봤다. 너 그런 놈 아닌 거 안다. 하수처리장 기억나? 거기로 와.');
         return [{ kind: 'enter', text: '하수처리장 맨홀로', sub: S.armed ? '' : '쓰러뜨린 군인을 뒤지면(F) 총을 빼앗을 수 있다', at: sites.hide, r: 3.5 }];
       },
@@ -168,7 +192,7 @@ export function makeStory(ctx) {
     3: {
       title: '증거 1 — 연구소 서버', start: () => sites.hide,
       setup() {
-        guards(sites.lab, 6, ['soldier'], 8, 30); guards(sites.lab, 3, ['agent'], 3, 10);
+        deploy(sites.lab, { posts: [{ kind: 'agent', n: 2, r: 4, face: 'out' }, { kind: 'soldier', n: 4, r: 22, face: 'out' }], patrols: [{ kind: 'soldier', r: 35, n: 2 }], checkpoints: [{ at: { x: (sites.lab.x + sites.hide.x) / 2, z: (sites.lab.z + sites.hide.z) / 2 } }], reinforce: { n: 3, kind: 'agent' } });
         tell('무진(문자)', '세린 연구소 격리 기록. 서버를 통째로 빼던 중이래. 그걸 가져와.');
         return [{ kind: 'take', text: '연구소 앞 서버 상자에서 하드디스크 뜯기', at: sites.lab, r: 2.6, item: 'server' }, { kind: 'enter', text: '아지트로 돌아가기', at: sites.hide, r: 3.5 }];
       },
@@ -176,8 +200,8 @@ export function makeStory(ctx) {
     4: {
       title: '증거 2 — 지휘 차량', start: () => sites.hide,
       setup() {
-        ctx.parkTruck(sites.van.p, sites.van.dir, 0x15161a);
-        guards(sites.van.p, 6, ['agent'], 6, 22);
+        ctx.parkTruck(sites.van.p, sites.van.dir, true);
+        deploy(sites.van.p, { posts: [{ kind: 'agent', n: 3, r: 7, face: 'out' }], patrols: [{ kind: 'agent', r: 20, n: 2 }, { kind: 'soldier', r: 45, k: 6 }], reinforce: { n: 4, kind: 'agent', after: 12 } });
         tell('최정훈(빼앗은 무전기)', '한 박사, 가방만 돌려줘. 그럼 다 없던 일이야.'); tell('무진(문자)', '회수팀 지휘 차량이 큰 교차로에 섰어. 통신 기록 장치를 떼 와.');
         const at = sites.van.p.clone().addScaledVector(new V3(-sites.van.dir.z, 0, sites.van.dir.x), 2.6);
         return [{ kind: 'take', text: '교차로의 검은 지휘 차량에서 통신 기록 장치 떼기', at, r: 2.6, item: 'van' }, { kind: 'enter', text: '아지트로 돌아가기', at: sites.hide, r: 3.5 }];
@@ -186,7 +210,7 @@ export function makeStory(ctx) {
     5: {
       title: '증거 3 — 최정훈의 휴대폰', start: () => sites.hide,
       setup() {
-        guards(sites.hotel, 5, ['agent'], 5, 18); guards(sites.hotel, 3, ['soldier'], 18, 35);
+        deploy(sites.hotel, { posts: [{ kind: 'agent', n: 2, r: 4, face: 'out' }, { kind: 'agent', n: 2, r: 16, face: 'out' }], patrols: [{ kind: 'agent', r: 25, n: 2 }], checkpoints: [{ at: { x: (sites.hotel.x + sites.hide.x) / 2, z: (sites.hotel.z + sites.hide.z) / 2 } }], reinforce: { n: 4, kind: 'agent' } });
         tell('무진(문자)', '최정훈이 바닷가 호텔에 묵는대. 휴대폰을 노려.');
         return [{ kind: 'take', text: '호텔 앞 탁자 위의 휴대폰', at: sites.hotel, r: 2.6, item: 'phone' }, { kind: 'enter', text: '아지트로 돌아가기', at: sites.hide, r: 3.5 }];
       },
@@ -194,7 +218,7 @@ export function makeStory(ctx) {
     6: {
       title: '자백', start: () => sites.hide,
       setup() {
-        guards(sites.boss, 6, ['agent'], 6, 20); guards(sites.boss, 4, ['soldier'], 20, 40);
+        deploy(sites.boss, { posts: [{ kind: 'agent', n: 4, r: 6, face: 'out' }, { kind: 'soldier', n: 3, r: 30, face: 'out' }], patrols: [{ kind: 'agent', r: 18, n: 2 }, { kind: 'soldier', r: 45, k: 7 }], checkpoints: [{ at: { x: (sites.boss.x + sites.tower.x) / 2, z: (sites.boss.z + sites.tower.z) / 2 }, kind: 'soldier', n: 4 }], reinforce: { n: 5, kind: 'agent', after: 14 } });
         const y = ctx.surfaceY(sites.boss.x, sites.boss.z);
         run.boss = ctx.enemies.spawn('boss', new V3(sites.boss.x, y, sites.boss.z), {});
         tower(sites.tower);
@@ -211,6 +235,7 @@ export function makeStory(ctx) {
     pickSites();
     if (saveFirst) save();
     ctx.resetWorld();
+    if (S.gone?.length) ctx.clearIds(S.gone);
     clearMarks();
     ctx.gp.reset(S.kit ? { save: S.kit } : { story: true });
     ctx.enemies.tune.acc = S.evidence > 0 && !bloody() ? 0.5 : 1;
@@ -247,7 +272,7 @@ export function makeStory(ctx) {
   function closeOverlay() { if (H.active) H.exit(); choiceEl.classList.remove('on'); newsEl.classList.remove('on'); overlay = null; ctx.lock(); }
   function radio() {
     const [h, p] = headline();
-    return [['라디오 · 해무 방송', h], ['라디오', p], ...(run.msgs || [])];
+    return [['라디오 · 해무 방송', h], ['라디오', p], ...(S.razed ? [['라디오', `밤사이 군이 무너질 위험이 있는 건물과 잔해 ${S.razed}곳을 철거했습니다.`]] : []), ...(run.msgs || [])];
   }
   // 지하에서 F: 바라보는 물건을 쓴다
   function useHideout() {
@@ -278,6 +303,10 @@ export function makeStory(ctx) {
   function sleep(night) {
     S.blood.broken += ctx.broken() - run.broken0;
     S.kit = ctx.gp.snapshot();
+    // 부순 것은 다음 날에도 없다(밤사이 군이 철거한 것으로)
+    const gone = new Set(S.gone || []), before = gone.size;
+    for (const id of ctx.goneIds()) gone.add(id);
+    S.gone = [...gone]; S.razed = gone.size - before;
     if (S.day === 1) { const p = ctx.me(); S.at = { x: p.x, z: p.z }; }
     ctx.heal();
     const day = S.day, inside = H.active;
@@ -337,6 +366,10 @@ export function makeStory(ctx) {
     const s = run.steps[run.i];
     if (!s) return;
     const me = ctx.me();
+    if (run.alarmT != null && run.alarmT > 0) {
+      run.alarmT -= dt;
+      if (run.alarmT <= 0) { ctx.dispatch(run.reinforce.n, run.reinforce.kind); ctx.toast(run.reinforce.kind === 'agent' ? '무전: "회수팀 추가 투입. 표본은 살려서."' : '무전: "증원 요청. 놈이 여기 있다."'); }
+    }
     if (s.follow && run.boss && run.beam) run.beam.position.set(run.boss.pos.x, run.boss.pos.y, run.boss.pos.z);
     if (s.follow && run.boss) { s.at = run.boss.pos; if (run.boss.surrender && !run.knelt) { run.knelt = true; ctx.toast('최정훈이 무릎을 꿇었다 — 다가가서 F'); } }
     const d = dist(me, s.at);
@@ -394,6 +427,7 @@ export function makeStory(ctx) {
     arm() { if (!on || S.armed) return false; S.armed = true; ctx.toast('군인의 소총을 빼앗았다 — 탄창은 덜 차 있다. 빈 탄창은 G를 누르고 있으면 채운다'); return true; },
     allows(kind) { return !on || !UNLOCK[kind] || S.day >= UNLOCK[kind]; },
     benchHere() { return !on || (overlay === 'hideout' && H.target === 'bench'); },
+    alarm,
     killed(e) { if (on && e.kind === 'soldier') S.blood.soldiers++; },
     target() { const s = on && !overlay && run?.steps[run.i]; return s && s.kind !== 'leave' ? s.at : null; },
     interact, update,

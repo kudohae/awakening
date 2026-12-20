@@ -61,7 +61,8 @@ export function makeEnemies(ctx) {
     const K = KINDS[kind], m = person(kind);
     const e = { kind, K, m, pos: pos.clone(), yaw: o.yaw ?? ctx.rand() * 6.28, hp: K.hp, state: o.goal ? 'search' : 'idle', goal: o.goal ? o.goal.clone() : null,
       home: pos.clone(), aware: 0, last: null, seenAt: -1e9, look: 0, burst: 0, shotCd: 0, rounds: 30, reload: 0, strafe: 1, strafeT: 0, phase: ctx.rand() * 6,
-      dead: false, deadT: 0, how: null, looted: false, loot: null, stagger: 0, wanderT: 0, aimT: 0 };
+      dead: false, deadT: 0, how: null, looted: false, loot: null, stagger: 0, wanderT: 0, aimT: 0,
+      route: o.route ? o.route.map(p => p.clone()) : null, ri: 0, wait: 0, post: !!o.post, postYaw: o.yaw ?? 0 };
     m.hitBody.userData.enemy = e; m.hitHead.userData.enemy = e; m.hitHead.userData.head = true;
     m.g.position.copy(e.pos); ctx.scene.add(m.g);
     list.push(e);
@@ -159,7 +160,20 @@ export function makeEnemies(ctx) {
     } else e.aware = Math.max(0, e.aware - dt * 0.05);
     let speed = 0;
     if (e.stagger > 0) { e.stagger -= dt; return 0; }
-    if (e.state === 'idle') {
+    if (e.state === 'idle' && e.route) {
+      // 순찰: 정해진 길을 따라 돌고, 꺾이는 곳에서 잠깐 선다
+      if (e.wait > 0) { e.wait -= dt; e.yaw += Math.sin(now / 900 + e.phase) * dt * 0.6; }
+      else {
+        const g = e.route[e.ri];
+        if (e.pos.distanceTo(g) < 1.5) { e.ri = (e.ri + 1) % e.route.length; e.wait = 1 + ctx.rand() * 2.5; }
+        else { faceTo(e, g, dt, 2.5); speed = move(e, g.clone().sub(e.pos), e.K.speed[0], dt); }
+      }
+    } else if (e.state === 'idle' && e.post) {
+      // 초소: 제자리에 서서 맡은 쪽을 좌우로 살핀다
+      const back = e.pos.distanceTo(e.home) > 1.5;
+      if (back) { faceTo(e, e.home, dt, 3); speed = move(e, e.home.clone().sub(e.pos), e.K.speed[0], dt); }
+      else e.yaw += ((e.postYaw + Math.sin(now / 2600 + e.phase) * 0.7) - e.yaw) * Math.min(1, dt * 1.5);
+    } else if (e.state === 'idle') {
       // 제자리 근처를 천천히 돈다
       e.wanderT -= dt;
       if (e.wanderT <= 0) { e.wanderT = 3 + ctx.rand() * 5; e.goal = e.home.clone().add(new V3((ctx.rand() - 0.5) * 16, 0, (ctx.rand() - 0.5) * 16)); }
@@ -274,7 +288,7 @@ export function makeEnemies(ctx) {
           // 떨어지는 조각에 깔리거나 땅 틈으로 떨어진다
           for (const c of crushers) if (c.v > 5 && Math.hypot(c.p.x - e.pos.x, c.p.z - e.pos.z) < c.r + 0.4 && c.p.y - c.r < e.pos.y + 1.8 && c.p.y + c.r > e.pos.y) { kill(e, 'shot', new V3(c.vx, 0, c.vz)); break; }
           if (!e.dead && ctx.overGap(e.pos.x, e.pos.z)) { e.pos.y -= dt * 12; if (e.pos.y < ctx.groundY(e.pos.x, e.pos.z) - 3) kill(e, 'fall'); }
-          if (!e.dead) speed = think(e, dt, P);
+          if (!e.dead) { speed = think(e, dt, P); if (e.state === 'combat' && !e.alarmed) { e.alarmed = true; ctx.alarm?.(e); } }
         }
         pose(e, speed, dt);
       }

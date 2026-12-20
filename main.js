@@ -11,8 +11,8 @@ import { makeNet, randomCode, CODE_RE } from './net.js?v=5';
 import { makeHandLog } from './handlog.js';
 import { makeGunplay } from './gunplay.js?v=4';
 import { makeWorkbench } from './workbench.js?v=2';
-import { makeEnemies } from './enemies.js?v=3';
-import { makeStory } from './story.js?v=8';
+import { makeEnemies } from './enemies.js?v=4';
+import { makeStory } from './story.js?v=9';
 import { makeHideout } from './hideout.js';
 import { ATTACH, enemyDrop, crateDrop } from './gun.js';
 import { makeHands, classify, handScreen, toNdc, FIST, OPEN, INDEX, THUMB, MIDDLE, HORN, POSE_NAMES, CHARGE_MIN, CHARGE_FULL } from './gesture.js?v=2';
@@ -2822,7 +2822,7 @@ function rayFree(a, dir, L) {
   losRay.set(a, dir); losRay.far = L;
   return !losRay.intersectObjects(aimMeshes(), false).some(h => h.distance < L - 0.25);
 }
-const enemies = makeEnemies({ scene, sfx, rand: Math.random,
+const enemies = makeEnemies({ scene, sfx, rand: Math.random, alarm: e => story?.alarm(e),
   groundY: (x, z) => (onIsland(x, z) ? surfaceY(x, z) : null),
   los: (a, b) => { const d = b.clone().sub(a), L = d.length(); return rayFree(a, d.divideScalar(L), L); },
   blocked: (from, dir, L) => !rayFree(from, dir, L),
@@ -2925,6 +2925,17 @@ function nearRoad(x, z) {
   }
   return best || { p: new V3(plan.start.x, 0, plan.start.z), dir: new V3(1, 0, 0) };
 }
+// 날 사이 섬 상태: 처음 있던 것 가운데 부서지거나 움직인 것(버스 정류장은 빼고). 다음 날 아침엔 철거된 셈으로 지운다
+function goneIds() {
+  const out = [];
+  for (const o of initial) {
+    if (o.id >= vehicleId) continue;
+    const P = byId.get(o.id);
+    if ((!P || P.dynamic) && !busPlan.stops.some(q => q.P?.id === o.id)) out.push(o.id);
+  }
+  return out;
+}
+function clearIds(ids) { for (const id of ids) { const P = byId.get(id); if (P) removePiece(P, true); } }
 function buildingsInfo() {
   const out = [], b = new THREE.Box3();
   for (const P of pieces) {
@@ -2941,7 +2952,7 @@ var story = makeStory({ plan, scene, sfx, toast, enemies, gp, bench, hideout,
   me: () => { const t = player.body.translation(); return new V3(t.x, t.y - 0.85, t.z); },
   place: (x, z, yaw) => standUp({ x, z, yaw }),
   resetWorld: () => { if (!net.on) rebuild(); enemies.clear(); wave = 0; },
-  surfaceY, nearRoad, buildings: buildingsInfo, parkTruck,
+  surfaceY, nearRoad, buildings: buildingsInfo, parkTruck, goneIds, clearIds, dispatch,
   broken: () => broken.size, heal: () => { player.hp = 100; },
   lock: () => lockMouse(), unlock: () => document.exitPointerLock?.(), onEnd: () => toMenu(), mood: setMood });
 // 제목 화면의 갈래: 이야기(저장된 날부터) 또는 자유(오프닝 없이 섬 전체, 작업대는 어디서나)
