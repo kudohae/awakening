@@ -38,6 +38,21 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     await page.evaluate(() => __game.startOpening());
     const op = await page.evaluate(() => __game.opening.active);
     check('오프닝 시작', op === true);
+    // 다섯 장면: 장면 시간을 조금씩 앞당기며 흘려 보내고, 기다리는 곳에서는 스페이스(웹캠 없을 때의 손동작)
+    {
+      const O = () => page.evaluate(() => __game.opening.phase);
+      // 장면이 바뀌면 거기서 멈춘다
+      const adv = async to => { const ph = await O(); for (let k = 0; k < 60; k++) { const [t, p] = await page.evaluate(() => [__game.opening.t, __game.opening.phase]); if (t >= to || p !== ph) return; await page.evaluate(t => { __game.opening.t = t; }, Math.min(to, t + 1.5)); await sleep(250); } };
+      const seen = [await O()];
+      await adv(34); seen.push(await O());                       // 연구소 → 출입문
+      await adv(10.8); await page.keyboard.press('Space'); await sleep(300); await adv(30); seen.push(await O());   // 재 → 저녁
+      await adv(39); seen.push(await O());                       // 주먹 기다림
+      await adv(1); await page.keyboard.press('Space'); await sleep(300); seen.push(await O());
+      await adv(7); await adv(3); await sleep(300); seen.push(await O());          // 암전 → 20분 뒤
+      await adv(22); await sleep(300); seen.push(await O());                       // 창가
+      await adv(15); await page.keyboard.press('Space'); await sleep(300); await adv(40); await sleep(300); seen.push(await page.evaluate(() => __game.opening.active));
+      check('오프닝 다섯 장면(재·구김·자르기)', seen.join() === 'lab,door,dinner,wait,crumple,part,window,false', seen.join());
+    }
     await page.evaluate(() => __game.opening.finish());
     await page.waitForFunction(() => !__game.opening.active && !document.body.classList.contains('title'), null, { timeout: 10000 });
     await sleep(1500);   // 착지

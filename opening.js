@@ -1,13 +1,21 @@
-// 오프닝 컷신: 딸의 생일 저녁 식탁 → 문을 부수고 들어온 강도 → 주먹을 쥐자 강도가 구겨져 터진다 → 암전 → 아침, 침대에서 눈을 뜬다.
+// 오프닝 컷신(장면마다 조작 하나를 가르친다)
+//  1. 세린 연구소: 최정훈이 냉각기를 건드려 시료 7호가 새고, 용기를 재윤의 손에 떠민다 (opening-lab.js)
+//  2. 봉쇄된 출입문: 가운뎃손가락 → 문이 손 모양대로 재가 된다 (opening-lab.js)
+//  3. 생일 저녁: TV 속보가 재윤을 범인으로 몬다 → 회수팀 요원이 들이닥친다 → 주먹 → 요원이 구겨진다
+//  4. 20분 뒤: 아내가 아이들을 데리고 친정으로 떠난다
+//  5. 창가: 검은 승합차들이 해무대교로 들어온다 → 검지로 긋기 → 다리가 끊긴다 (opening-bridge.js)
+// Enter를 길게 누르면 다음 장으로 건너뛴다.
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { makeLab } from './opening-lab.js?v=1';
+import { makeBridge } from './opening-bridge.js?v=1';
 
 const V3 = THREE.Vector3;
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const ease = t => t < 0 ? 0 : t > 1 ? 1 : t * t * (3 - 2 * t);
 const lerp = (a, b, t) => a + (b - a) * t;
 
-export function makeOpening({ renderer, sfx, isFist, hasCam, onDone }) {
+export function makeOpening({ renderer, sfx, isFist, pose = () => false, tip = () => null, hasCam, onDone }) {
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(0x050506);
   const camera = new THREE.PerspectiveCamera(62, innerWidth / innerHeight, 0.03, 120);
@@ -38,11 +46,15 @@ body.cine .hud,body.cine #cross,body.cine #fx{display:none!important}
 #cine .hint .ic{font-size:22px;animation:cinePulse 1.6s ease-in-out infinite}
 @keyframes cinePulse{50%{transform:scale(1.18)}}
 #cine .skip{position:absolute;right:22px;bottom:18px;font:12px/1 "IBM Plex Sans KR",sans-serif;color:#fff;opacity:.35;letter-spacing:.08em}
-#cine .skip i{display:block;height:2px;margin-top:6px;background:#fff;transform-origin:left;transform:scaleX(0)}`;
+#cine .skip i{display:block;height:2px;margin-top:6px;background:#fff;transform-origin:left;transform:scaleX(0)}
+#cine .place{position:absolute;left:6vw;top:16vh;font:15px/1.4 "IBM Plex Sans KR",sans-serif;letter-spacing:.18em;color:#e9e4da;opacity:0;transition:opacity 1s;text-shadow:0 2px 8px #000}
+#cine .flash{position:absolute;inset:0;opacity:0}
+#cine canvas.stroke{position:absolute;inset:0;width:100%;height:100%;transition:opacity 1.2s}`;
   document.head.append(css);
   const ui = document.createElement('div'); ui.id = 'cine';
   ui.innerHTML = `<div class="dread"></div><div class="lid t"></div><div class="lid b"></div><div class="veil"></div><div class="white"></div>
-    <div class="sub"></div><div class="hint"><span class="ic">✊</span><span class="tx"></span></div><div class="skip">Enter 길게 눌러 건너뛰기<i></i></div>`;
+    <div class="flash"></div><canvas class="stroke"></canvas><div class="place"></div>
+    <div class="sub"></div><div class="hint"><span class="ic">✊</span><span class="tx"></span></div><div class="skip">Enter 길게 눌러 다음 장면으로<i></i></div>`;
   document.body.append(ui);
   const q = s => ui.querySelector(s);
   const lidT = q('.lid.t'), lidB = q('.lid.b'), veil = q('.veil'), white = q('.white'), subEl = q('.sub'), hintEl = q('.hint'), skipBar = q('.skip i'), dreadEl = q('.dread');
@@ -58,6 +70,26 @@ body.cine .hud,body.cine #cross,body.cine #fx{display:none!important}
     subTimer = setTimeout(() => { subEl.style.opacity = 0; }, sec * 1000);
   }
   function hush() { clearTimeout(subTimer); subEl.style.opacity = 0; }
+  const placeEl = q('.place'), flashEl = q('.flash'), strokeC = q('canvas.stroke'), sctx = strokeC.getContext('2d');
+  let placeTimer;
+  function caption(text, sec) { clearTimeout(placeTimer); placeEl.textContent = text; placeEl.style.opacity = 1; placeTimer = setTimeout(() => { placeEl.style.opacity = 0; }, sec * 1000); }
+  function flash(color, sec) { flashEl.style.transition = 'none'; flashEl.style.background = color; flashEl.style.opacity = 1; requestAnimationFrame(() => { flashEl.style.transition = `opacity ${sec}s`; flashEl.style.opacity = 0; }); }
+  function fadeIn(sec) { veil.style.transition = `opacity ${sec}s`; veil.style.opacity = 0; }
+  function fadeOut(sec) { veil.style.transition = `opacity ${sec}s`; veil.style.opacity = 1; }
+  // 검지로 그은 선(화면 좌표 -1..1)
+  function drawStroke(path, final) {
+    const W = strokeC.width = innerWidth, H = strokeC.height = innerHeight;
+    sctx.clearRect(0, 0, W, H);
+    strokeC.style.transition = 'none'; strokeC.style.opacity = 1;
+    if (!path || path.length < 2) return;
+    sctx.lineCap = sctx.lineJoin = 'round';
+    for (const [w, c] of [[14, 'rgba(255,226,122,.25)'], [4, 'rgba(255,240,190,.95)']]) {
+      sctx.lineWidth = w; sctx.strokeStyle = c; sctx.beginPath();
+      path.forEach((p, i) => { const x = (p.x + 1) / 2 * W, y = (1 - p.y) / 2 * H; if (i) sctx.lineTo(x, y); else sctx.moveTo(x, y); });
+      sctx.stroke();
+    }
+    if (final) requestAnimationFrame(() => { strokeC.style.transition = 'opacity 1.2s'; strokeC.style.opacity = 0; });
+  }
 
   // ---------- 식당 ----------
   const dining = new THREE.Group(); scene.add(dining);
@@ -90,6 +122,38 @@ body.cine .hud,body.cine #cross,body.cine #fx{display:none!important}
   const hallLight = new THREE.SpotLight(0xa9c4ff, 0, 12, 0.62, 0.55, 1.1);
   hallLight.position.set(1.95, 2.0, -3.05); hallLight.target.position.set(0.75, 0.7, 0.6); hallLight.castShadow = true; hallLight.shadow.mapSize.set(1024, 1024); hallLight.shadow.bias = -0.002;
   dining.add(hallLight, hallLight.target);
+  // TV(뒷벽 왼쪽): 처음엔 만화, 곧 속보
+  const tvC = document.createElement('canvas'); tvC.width = 320; tvC.height = 180; const tx = tvC.getContext('2d');
+  const tvTex = new THREE.CanvasTexture(tvC); tvTex.colorSpace = THREE.SRGBColorSpace;
+  box(1.12, 0.68, 0.06, mat(0x0d0d0f, { roughness: 0.4 }), -1.35, 1.5, -3.04, dining);
+  const tvFace = new THREE.Mesh(new THREE.PlaneGeometry(1.04, 0.6), new THREE.MeshBasicMaterial({ map: tvTex })); tvFace.position.set(-1.35, 1.5, -3.005); dining.add(tvFace);
+  const tvLight = new THREE.PointLight(0x9fc0ff, 0.8, 4, 1.6); tvLight.position.set(-1.35, 1.5, -2.6); dining.add(tvLight);
+  let tvMode = 'show';
+  function drawTv(now) {
+    if (tvMode === 'show') {
+      tx.fillStyle = '#7ec8f0'; tx.fillRect(0, 0, 320, 180); tx.fillStyle = '#6cc46a'; tx.fillRect(0, 120, 320, 60);
+      const b = Math.sin(now / 300) * 8;
+      tx.fillStyle = '#f4d04a'; tx.beginPath(); tx.arc(110, 100 + b, 26, 0, 7); tx.fill();
+      tx.fillStyle = '#e86a9a'; tx.beginPath(); tx.arc(210, 104 - b, 22, 0, 7); tx.fill();
+      tx.fillStyle = '#222'; for (const [x, y] of [[102, 94 + b], [118, 94 + b], [204, 98 - b], [216, 98 - b]]) tx.fillRect(x, y, 4, 4);
+      tvLight.color.setHex(0xbfe0ff);
+    } else {
+      tx.fillStyle = '#10161f'; tx.fillRect(0, 0, 320, 180);
+      tx.fillStyle = '#5a6470'; tx.fillRect(196, 20, 100, 104);
+      tx.fillStyle = '#d6b496'; tx.beginPath(); tx.arc(246, 58, 20, 0, 7); tx.fill();
+      tx.fillStyle = '#3a3e46'; tx.fillRect(218, 82, 56, 42); tx.fillStyle = '#111'; tx.fillRect(234, 54, 9, 4); tx.fillRect(250, 54, 9, 4);
+      tx.fillStyle = '#c8202a'; tx.fillRect(0, 128, 320, 52);
+      tx.fillStyle = '#fff'; tx.font = 'bold 15px sans-serif'; tx.fillText('속보', 10, 146);
+      tx.font = 'bold 14px sans-serif'; tx.fillText('세린첨단물성 위험 시료 유출', 54, 146);
+      tx.font = '13px sans-serif'; tx.fillText('연구원 한모 씨 시료 갖고 잠적… "접근 말라"', 10, 170);
+      tx.fillStyle = '#e9eef4'; tx.font = '12px sans-serif'; tx.fillText('최정훈 팀장 · 세린첨단물성', 192, 140 - 4 - 0);
+      tx.fillStyle = (now / 500 | 0) % 2 ? '#ff3a3a' : '#10161f'; tx.beginPath(); tx.arc(16, 18, 6, 0, 7); tx.fill();
+      tx.fillStyle = '#fff'; tx.font = 'bold 12px sans-serif'; tx.fillText('LIVE', 28, 23);
+      tvLight.color.setHex(0xd0dcff);
+    }
+    tvTex.needsUpdate = true;
+    tvLight.intensity = 0.7 + Math.random() * 0.25;
+  }
   // 식탁과 의자
   const wood = mat(0x6b4a30, { roughness: 0.5 });
   box(1.15, 0.05, 1.95, wood, 0, 0.74, 0, dining);
@@ -238,16 +302,22 @@ body.cine .hud,body.cine #cross,body.cine #fx{display:none!important}
   daughter.g.position.y = 0.06; son.g.position.y = 0.04;
   const family = [wife, son, daughter];
   for (const p of family) for (const a of p.arms) a.rotation.x = -0.95;   // 식탁 위로 팔을 올린 자세
-  // 강도
-  const robber = person({ shirt: 0x1b1c21, pants: 0x202126, mask: true, s: 1.17 });
+  // 회수팀 요원: 검은 정장, 흰 셔츠 깃, 선글라스, 귀에 무전 이어폰
+  const robber = person({ shirt: 0x16171b, pants: 0x16171b, hair: 0x0c0c0c, s: 1.17 });
+  { const add = (m, parent, x, y, z) => { m.position.set(x, y, z); m.castShadow = true; parent.add(m); robber.meshes.push(m); return m; };
+    add(new THREE.Mesh(new THREE.BoxGeometry(0.17, 0.035, 0.03), mat(0x050505, { roughness: 0.2, metalness: 0.5 })), robber.head, 0, 0.018, 0.1);
+    add(new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.12, 0.02), mat(0xeeeeee)), robber.upper, 0, 0.48, 0.115);
+    add(new THREE.Mesh(new THREE.BoxGeometry(0.035, 0.1, 0.021), mat(0x111111)), robber.upper, 0, 0.44, 0.122);
+    add(new THREE.Mesh(new THREE.SphereGeometry(0.015, 8, 6), mat(0x1a1a1a)), robber.head, 0.1, -0.01, 0); }
   robber.g.visible = false; dining.add(robber.g);
   const [rL, rR] = robber.arms;
   const ties = new THREE.Group(); rR.userData.hand.add(ties);
   for (let i = 0; i < 6; i++) { const t = new THREE.Mesh(new THREE.BoxGeometry(0.008, 0.3, 0.0025), mat(0x0c0c0c, { roughness: 0.45 }));
     t.position.y = -0.13; t.rotation.z = (i - 2.5) * 0.06; t.rotation.x = (Math.random() - 0.5) * 0.15; ties.add(t); robber.meshes.push(t); }
-  const knife = new THREE.Group(); rL.userData.hand.add(knife);
-  { const h = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.1, 0.03), mat(0x1a1a1a)); knife.add(h); robber.meshes.push(h);
-    const b = new THREE.Mesh(new THREE.BoxGeometry(0.035, 0.2, 0.004), mat(0xd8dde2, { metalness: 0.9, roughness: 0.2 })); b.position.y = -0.15; knife.add(b); robber.meshes.push(b); }
+  const knife = new THREE.Group(); rL.userData.hand.add(knife);      // 권총(이름은 예전 칼 자리)
+  { const gm = mat(0x1c1d20, { metalness: 0.6, roughness: 0.35 });
+    const h = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.1, 0.035), gm); h.rotation.x = 0.25; knife.add(h); robber.meshes.push(h);
+    const b = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.035, 0.18), gm); b.position.set(0, -0.05, 0.07); knife.add(b); robber.meshes.push(b); }
   const PATH = [new V3(1.8, 0, -2.95), new V3(1.8, 0, -2.0), new V3(1.55, 0, -0.5), new V3(0.9, 0, 0.42)];
 
   ties.scale.setScalar(1.35);
@@ -259,36 +329,15 @@ body.cine .hud,body.cine #cross,body.cine #fx{display:none!important}
   const pState = Array.from({ length: N_PAPER }, () => ({ p: new V3(), v: new V3(), r: new THREE.Euler(), w: new V3(), rest: false }));
   const dummy = new THREE.Object3D();
 
-  // ---------- 침실(아침) ----------
-  const BX = 40;
-  const bedroom = new THREE.Group(); scene.add(bedroom);
-  const bw = new THREE.Mesh(new THREE.BoxGeometry(5, 2.6, 5), mat(0xddd5c8, { side: THREE.BackSide })); bw.position.set(BX, 1.3, 0); bw.receiveShadow = true; bedroom.add(bw);
-  const bf = new THREE.Mesh(new THREE.PlaneGeometry(5, 5), mat(0x8a6b4e, { roughness: 0.55 })); bf.rotation.x = -Math.PI / 2; bf.position.set(BX, 0.002, 0); bf.receiveShadow = true; bedroom.add(bf);
-  box(1.5, 0.35, 2.1, mat(0x5b4434), BX, 0.18, -1.2, bedroom);
-  box(1.45, 0.2, 2.0, mat(0xe9e6df), BX, 0.45, -1.2, bedroom);
-  const blanket = box(1.55, 0.08, 1.35, mat(0x7d8fa6, { roughness: 0.95 }), BX, 0.58, -0.75, bedroom); blanket.rotation.x = 0.03;
-  box(0.6, 0.13, 0.36, mat(0xf3f1ec), BX, 0.6, -2.0, bedroom);
-  box(1.6, 0.9, 0.08, mat(0x5b4434), BX, 0.65, -2.28, bedroom);
-  // 협탁과 그 위의 구겨진 케이블타이
-  const NS = new V3(BX + 1.05, 0, -1.55);
-  box(0.45, 0.55, 0.4, mat(0x6e5440), NS.x, 0.275, NS.z, bedroom);
-  cyl(0.06, 0.08, 0.04, mat(0x2a2a2a), NS.x - 0.1, 0.57, NS.z - 0.08, bedroom); cyl(0.012, 0.012, 0.22, mat(0x2a2a2a), NS.x - 0.1, 0.69, NS.z - 0.08, bedroom);
-  cyl(0.07, 0.11, 0.14, mat(0xefe6d4, { side: THREE.DoubleSide }), NS.x - 0.1, 0.8, NS.z - 0.08, bedroom, 20);
-  { const pts = []; for (let i = 0; i < 18; i++) pts.push(new V3((Math.random() - 0.5) * 0.11, Math.random() * 0.035, (Math.random() - 0.5) * 0.09));
-    const tie = new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), 160, 0.0032, 5), mat(0x0d0d0d, { roughness: 0.4 }));
-    tie.scale.setScalar(1.5); tie.position.set(NS.x + 0.06, 0.555, NS.z + 0.04); tie.castShadow = true; bedroom.add(tie); }
-  // 창문(아침 빛)과 커튼, 문
-  const bwin = new THREE.Mesh(new THREE.PlaneGeometry(1.4, 1.2), new THREE.MeshBasicMaterial({ color: 0xf2f6ff })); bwin.position.set(BX + 2.49, 1.45, 0.3); bwin.rotation.y = -Math.PI / 2; bedroom.add(bwin);
-  box(0.06, 1.7, 0.5, mat(0xd7c9b2, { roughness: 1 }), BX + 2.42, 1.4, -0.55, bedroom); box(0.06, 1.7, 0.5, mat(0xd7c9b2, { roughness: 1 }), BX + 2.42, 1.4, 1.15, bedroom);
-  const bdoorPivot = new THREE.Group(); bdoorPivot.position.set(BX - 2.46, 0, 1.15); bedroom.add(bdoorPivot);
-  box(0.05, 2.05, 0.9, mat(0xe8e4dc, { roughness: 0.6 }), 0, 1.025, 0.45, bdoorPivot);
-  const outside = new THREE.Mesh(new THREE.PlaneGeometry(0.92, 2.06), new THREE.MeshBasicMaterial({ color: 0xffffff })); outside.position.set(BX - 2.495, 1.03, 1.6); outside.rotation.y = Math.PI / 2; bedroom.add(outside);
-  const bedLights = new THREE.Group(); bedroom.add(bedLights);
-  bedLights.add(new THREE.HemisphereLight(0xeef2f8, 0x8a7560, 1.7));
-  const morning = new THREE.DirectionalLight(0xfff0d8, 2.6); morning.position.set(BX + 6, 4, 1.2); morning.target.position.set(BX, 0.5, -0.8);
-  morning.castShadow = true; morning.shadow.mapSize.set(1024, 1024); Object.assign(morning.shadow.camera, { left: -4, right: 4, top: 4, bottom: -4, near: 0.5, far: 15 });
-  bedLights.add(morning, morning.target);
-  bedLights.visible = false;
+  // ---------- 20분 뒤: 떠나는 가족(서 있는 모습) ----------
+  const wifeS = person({ shirt: 0x5d6b7a, long: true, hair: 0x231915 });
+  const sonS = person({ shirt: 0x3d6a8c, s: 0.8, kid: true, hair: 0x15100d });
+  const daughterS = person({ shirt: 0xd9b54a, s: 0.72, kid: true, pony: true, hair: 0x1d1410 });
+  const leavers = [wifeS, sonS, daughterS];
+  const LEAVE = [new V3(1.25, 0, -1.45), new V3(1.62, 0, -1.85), new V3(0.92, 0, -1.8)];
+  leavers.forEach((p, i) => { p.g.position.copy(LEAVE[i]); p.g.visible = false; dining.add(p.g); });
+  { const bag = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.3, 0.2), mat(0x3b2f26)); bag.position.set(0, -0.62, 0.05); bag.castShadow = true; wifeS.arms[0].add(bag); }
+  wifeS.arms[1].rotation.z = -0.3;
 
   // ---------- 진행 ----------
   const st = { active: false, phase: '', t: 0, events: [], yaw: 0, pitch: 0, shake: 0, fistAt: 0, nagT: 0, nag: 0, skipHold: 0, done: false };
@@ -297,15 +346,52 @@ body.cine .hud,body.cine #cross,body.cine #fx{display:none!important}
   function at(t, fn) { st.events.push({ t, fn }); }
   function phase(name) { st.phase = name; st.t = 0; st.events = []; }
 
+  // 다른 장(연구소·출입문, 창가)에 넘기는 도구
+  const K = { scene, camera, mat, box, cyl, person, turnHead, say, hush, caption, flash, fadeIn, fadeOut, drawStroke, sfx, st, at, phase, hasCam, pose, tip,
+    hint(icon, text) { hintEl.querySelector('.ic').textContent = icon; hintEl.querySelector('.tx').textContent = text; hintEl.style.opacity = 1; },
+    unhint() { hintEl.style.opacity = 0; },
+    shake(k) { st.shake = Math.max(st.shake || 0, k); },
+    basePos: new V3(),
+    // 카메라를 pos에 두고 target을 본다. 마우스로 조금 둘러본 만큼 더한다
+    view(pos, target, dt) {
+      camera.position.copy(pos); camera.lookAt(target); camera.rotation.order = 'YXZ';
+      camera.rotation.y += st.yaw; camera.rotation.x += st.pitch;
+      st.yaw *= Math.exp(-dt * 0.6); st.pitch *= Math.exp(-dt * 0.6);
+    },
+    next: () => startDinner(), done: () => finish() };
+  scene.add(camera);
+  const lab = makeLab(K), bridge = makeBridge(K);
+
   function start() {
     st.active = true; st.done = false;
     document.body.classList.add('cine');
     lids(1); veil.style.transition = 'none'; veil.style.opacity = 1; white.style.opacity = 0;
-    hintEl.style.opacity = 0; hush();
-    dinLights.visible = true; bedLights.visible = false; lampLight.visible = true;
+    hintEl.style.opacity = 0; hush(); st.yaw = st.pitch = 0;
+    dining.visible = false;
+    camera.fov = 62; camera.updateProjectionMatrix();
+    lab.start();
+  }
+  // 식당을 처음 모습으로(오프닝을 다시 볼 때, 건너뛸 때)
+  robber.meshes.forEach(m => { m.userData.geo0 = m.geometry; });
+  function resetDining() {
+    for (const k of ['alert', 'rattle', 'bulge', 'door', 'walk', 'reach', 'loom', 'stab', 'topple', 'fov', 'dim', 'swing', 'flicker', 'dread', 'doorOpen', 'tv']) st[k] = undefined;
+    robber.g.visible = false; robber.meshes.forEach(m => { m.geometry = m.userData.geo0; }); crumple = null;
+    rR.quaternion.copy(robber.rest[1]); robber.upper.rotation.x = 0;
+    paper.visible = false; myGlass.rotation.z = 0; doorPivot.rotation.y = 0;
+    for (const p of family) { p.g.visible = true; p.stare = false; p.armT = 0; p.leanT = 0; p.lean = 0; p.arms[0].rotation.z = p.arms[1].rotation.z = 0; }
+    leavers.forEach(p => { p.g.visible = false; });
+    lamp.children.forEach(c => { c.visible = true; });
+  }
+  // 3장: 생일 저녁
+  function startDinner() {
+    resetDining(); lab.stop(); hush(); hintEl.style.opacity = 0; st.wait = null; st.click = null;
+    dining.visible = true; dinLights.visible = true; lampLight.visible = true;
+    veil.style.transition = 'none'; veil.style.opacity = 1;
+    camera.fov = 62; camera.updateProjectionMatrix(); st.yaw = st.pitch = 0;
     phase('dinner');
     at(0.3, () => { veil.style.transition = 'opacity 2.2s'; veil.style.opacity = 0; });
-    cakeLight.intensity = 0.5; flames.visible = true; hallLight.intensity = 0; hall.material.color.setHex(0x020203);
+    at(0.6, () => caption('같은 날 저녁 7시 30분 · 해무도, 집', 3.8));
+    cakeLight.intensity = 0.5; flames.visible = true; hallLight.intensity = 0; hall.material.color.setHex(0x020203); tvMode = 'show';
     at(1.0, () => sfx.clink());
     at(1.5, () => say('아내', '딱 맞춰 왔네. 방금 초에 불 붙였어.', 2.3));
     at(3.0, () => sfx.clink());
@@ -313,20 +399,28 @@ body.cine .hud,body.cine #cross,body.cine #fx{display:none!important}
     at(6.8, () => say('아들', '난 칠면조 다리 먼저 찜! 감자튀김도 내 거.', 2.3));
     at(7.4, () => sfx.clink());
     at(9.4, () => say('아내', '스튜 식겠다. 얼른 노래부터 부르고—', 2.0));
+    // TV가 속보로 바뀐다
+    at(11.0, () => { tvMode = 'news'; sfx.beep(880, 0.25, 0.12); st.tv = true; });
+    at(11.6, () => say('TV 속보', '세린첨단물성에서 위험 시료가 유출됐습니다. 연구원 한모 씨가 시료를 갖고 잠적해…', 3.4));
+    at(15.2, () => say('TV · 최정훈 팀장', '한재윤 연구원이 무단으로 반출했습니다. 접근하지 마십시오. 위험합니다.', 3.4));
+    at(18.8, () => say('아내', '…여보. 저거, 당신 얘기야?', 2.0));
+    at(21.0, () => say('한재윤', '아니야. 팀장이— 그게 아니라—', 1.8));
     // 노크가 아니다. 누가 문을 두드려 부수려 한다
-    at(11.2, () => { hush(); sfx.knock(); st.alert = true; st.shake = 0.12; });
-    at(11.9, () => { sfx.drone(true); sfx.heartbeat(true, 950); st.dread = 0.35; });
-    at(12.8, () => say('딸', '…누구 왔어?', 1.2));
-    at(14.0, () => { sfx.rattle(); st.rattle = 0.9; });
-    at(15.0, () => say('아내', '여보, 문 잠갔지…?', 1.1));
-    at(16.2, () => { hush(); sfx.kick(false); st.shake = 0.9; st.bulge = 1; st.flicker = 0.5; jolt(0.25); st.dread = 0.6; });
-    at(16.9, breakIn);
-    at(17.25, () => say('괴한', '움직이지 마!!', 1.2, 'r shout'));
-    at(19.2, () => say('괴한', '소리 내면 다 죽어.', 1.6, 'r'));
-    at(21.0, () => { st.loom = 1; say('괴한', '너.', 0.8, 'r'); sfx.heartbeat(false); sfx.heartbeat(true, 380); });
-    at(22.1, () => say('괴한', '이걸로 네 마누라랑 애들 묶어.', 2.1, 'r'));
-    at(23.4, () => { st.reach = 0; });
-    at(24.3, () => { say('괴한', '받아!!', 1.4, 'r shout'); st.shake = 0.5; showHint(); });
+    const T = 11.4;
+    at(T + 11.2, () => { hush(); sfx.knock(); st.alert = true; st.shake = 0.12; });
+    at(T + 11.9, () => { sfx.drone(true); sfx.heartbeat(true, 950); st.dread = 0.35; });
+    at(T + 12.8, () => say('딸', '…누구 왔어?', 1.2));
+    at(T + 14.0, () => { sfx.rattle(); st.rattle = 0.9; });
+    at(T + 15.0, () => say('아내', '여보, 문 잠갔지…?', 1.1));
+    at(T + 16.2, () => { hush(); sfx.kick(false); st.shake = 0.9; st.bulge = 1; st.flicker = 0.5; jolt(0.25); st.dread = 0.6; });
+    at(T + 16.9, breakIn);
+    at(T + 17.25, () => say('요원', '움직이지 마!!', 1.2, 'r shout'));
+    at(T + 18.8, () => say('무전', '표본 확인되면 상태 보고 후 이송. 숨은 상관없다.', 2.6, 'r'));
+    at(T + 21.6, () => say('요원', '소리 내면 다 죽어.', 1.6, 'r'));
+    at(T + 23.4, () => { st.loom = 1; say('요원', '너.', 0.8, 'r'); sfx.heartbeat(false); sfx.heartbeat(true, 380); });
+    at(T + 24.5, () => say('요원', '이걸로 네 마누라랑 애들 묶어.', 2.1, 'r'));
+    at(T + 25.8, () => { st.reach = 0; });
+    at(T + 26.7, () => { say('요원', '받아!!', 1.4, 'r shout'); st.shake = 0.5; showHint(); });
   }
   // 문이 터져 나가고, 차가운 빛을 등진 그림자가 곧장 달려든다
   function breakIn() {
@@ -338,15 +432,14 @@ body.cine .hud,body.cine #cross,body.cine #fx{display:none!important}
     sfx.heartbeat(false); sfx.heartbeat(true, 470);
     for (const p of family) { p.armT = 1; p.leanT = -0.25; }
   }
-  // 칼을 식탁에 내리꽂는다
+  // 총 손잡이로 식탁을 내리친다
   function slam() {
     sfx.stab(); st.shake = 1.5; st.stab = 1; st.topple = 1; st.fov = 56; st.flicker = Math.max(st.flicker || 0, 0.6);
     jolt(1.0); for (const p of family) p.leanT = -0.36;
   }
   function showHint() {
     phase('wait');
-    hintEl.querySelector('.tx').textContent = hasCam() ? '손을 뻗어 케이블타이를 쥔다' : '클릭해서 케이블타이를 쥔다';
-    hintEl.style.opacity = 1;
+    K.hint('✊', hasCam() ? '손을 뻗어 주먹을 쥔다' : '클릭해서 주먹을 쥔다');
     st.nagT = 0;
   }
   function grab() {
@@ -354,7 +447,7 @@ body.cine .hud,body.cine #cross,body.cine #fx{display:none!important}
     hintEl.style.opacity = 0; hush();
     sfx.heartbeat(false); sfx.drone(false); st.dread = 0; st.fov = 62;
     phase('crumple');
-    // 강도의 모든 정점을 지금 자리(세계 좌표)로 기억해 둔다
+    // 요원의 모든 정점을 지금 자리(세계 좌표)로 기억해 둔다
     scene.updateMatrixWorld(true);
     const c = new V3(); robber.upper.localToWorld(c.set(0, 0.35, 0));
     crumple = { c, list: robber.meshes.map(m => {
@@ -389,68 +482,91 @@ body.cine .hud,body.cine #cross,body.cine #fx{display:none!important}
   }
   function blackout() {
     hush(); veil.style.transition = 'none'; veil.style.opacity = 1;
-    sfx.cut(2.6); sfx.tinnitus(false);
+    sfx.cut(2.0); sfx.tinnitus(false);
     phase('black');
-    at(2.4, wake);
+    at(2.2, startPart);
   }
-  const lie = { p: new V3(BX, 0.72, -2.0), l: new V3(BX + 0.1, 2.6, -1.55) };
-  const sit = { p: new V3(BX + 0.05, 1.12, -1.7), l: new V3(NS.x + 0.08, 0.56, NS.z + 0.04) };
-  const stand = { p: new V3(BX - 0.4, 1.62, -0.2), l: new V3(BX - 2.46, 1.2, 1.6) };
-  function wake() {
-    phase('wake');
-    dinLights.visible = false; dining.visible = false; camera.fov = 62; camera.updateProjectionMatrix(); bedLights.visible = true;
-    camera.position.copy(lie.p); lookCur.copy(lie.l); st.yaw = st.pitch = 0;
-    lids(0); veil.style.opacity = 0; renderer.domElement.style.filter = 'blur(10px)';
-    sfx.birds();
-    at(0.7, () => { lidsAnim = { from: 0, to: 0.3, t: 0, d: 0.5 }; });
-    at(1.3, () => { lidsAnim = { from: 0.3, to: 0, t: 0, d: 0.18 }; });
-    at(1.8, () => { lidsAnim = { from: 0, to: 1, t: 0, d: 0.9 }; sfx.birds(); });
-    at(3.2, () => { sfx.sheets(); move = { a: lie, b: sit, t: 0, d: 2.2 }; });
-    at(5.8, () => say('', '…꿈이었나?', 2.8));
-    at(6.6, () => sfx.birds());
-    at(9.0, () => { sfx.sheets(); move = { a: sit, b: stand, t: 0, d: 2.4 }; });
-    at(11.2, () => { sfx.door(); st.bdoor = 0; });
-    at(12.0, () => { white.style.transition = 'opacity 1.1s'; white.style.opacity = 1; });
-    at(13.3, finish);
+  // 4장: 20분 뒤. 아내가 아이들을 데리고 떠난다
+  const partCam = { p: new V3(0.15, 1.62, 0.75), l: new V3(1.25, 1.15, -1.9) }, partLook = new V3();
+  let leaving = -1;
+  function startPart() {
+    phase('part'); robber.g.visible = false; st.walk = undefined; st.reach = undefined;
+    for (const p of family) p.g.visible = false;
+    leavers.forEach((p, i) => { p.g.visible = true; p.g.position.copy(LEAVE[i]); p.g.rotation.y = Math.atan2(partCam.p.x - LEAVE[i].x, partCam.p.z - LEAVE[i].z); });
+    leaving = -1; st.dim = 0.25; st.swing = 0; lamp.rotation.set(0, 0, 0);
+    st.fov = 62; st.dread = 0; tvMode = 'news';
+    lamp.children.forEach(c => { if (!c.isLight) c.visible = false; });   // 서 있는 눈높이에서 등갓이 화면을 가린다
+    hallLight.intensity = 0; hall.material.color.setHex(0x0a0c10); st.door = undefined; doorPivot.rotation.y = 1.95; st.doorOpen = true;
+    partLook.copy(partCam.l); st.yaw = st.pitch = 0;
+    at(0.2, () => fadeIn(1.6));
+    at(0.5, () => caption('20분 뒤', 3.0));
+    at(1.6, () => say('아내', '애들 데리고 친정 갈게. 거긴 아무도 몰라.', 2.8));
+    at(4.6, () => say('한재윤', '같이 못 가. 저 사람들, 나를 찾으러 온 거야.', 2.6));
+    at(7.4, () => say('아내', '뉴스 말 안 믿어. 당신 그런 사람 아니잖아.', 2.8));
+    at(10.4, () => say('딸', '아빠, 내 케이크 남겨 놔. 꼭이야.', 2.4));
+    at(13.0, () => say('아내', '…꼭 연락해.', 1.8));
+    at(14.6, () => { leaving = 0; });
+    at(18.4, () => { st.doorOpen = false; sfx.door(); });
+    at(19.6, () => fadeOut(1.4));
+    at(21.2, startWindow);
   }
-  let lidsAnim = null, move = null;
+  // 5장: 창가
+  function startWindow() {
+    dining.visible = false; leavers.forEach(p => { p.g.visible = false; });
+    hush(); st.yaw = st.pitch = 0;
+    bridge.start();
+  }
   function finish() {
     if (st.done) return;
-    st.done = true; st.active = false;
+    st.done = true; st.active = false; st.wait = null; st.click = null;
     sfx.heartbeat(false); sfx.drone(false); sfx.tinnitus(false); dreadEl.style.opacity = 0;
-    hush(); hintEl.style.opacity = 0;
+    hush(); hintEl.style.opacity = 0; placeEl.style.opacity = 0;
+    lab.stop(); bridge.stop();
     renderer.domElement.style.filter = '';
-    veil.style.transition = 'none'; veil.style.opacity = 0; lids(1);
-    white.style.transition = 'none'; white.style.opacity = 1;
+    white.style.transition = 'none'; white.style.opacity = 0; lids(1);
+    veil.style.transition = 'none'; veil.style.opacity = 1;
     document.body.classList.remove('cine');
     onDone();
-    // 문밖의 빛에서 도시로
-    requestAnimationFrame(() => requestAnimationFrame(() => { white.style.transition = 'opacity 1.6s'; white.style.opacity = 0;
+    // 어둠에서 섬으로
+    requestAnimationFrame(() => requestAnimationFrame(() => { veil.style.transition = 'opacity 1.6s'; veil.style.opacity = 0;
       ui.style.display = 'block'; setTimeout(() => { ui.style.display = ''; }, 1700); }));
+  }
+  // Enter 길게: 다음 장으로
+  function skipChapter() {
+    st.skipHold = 0; hush(); hintEl.style.opacity = 0; sfx.heartbeat(false); sfx.drone(false); sfx.tinnitus(false); st.dread = 0;
+    const ph = st.phase;
+    if (ph === 'lab' || ph === 'door') startDinner();
+    else if (ph === 'window') finish();
+    else { lab.stop(); veil.style.transition = 'none'; veil.style.opacity = 1; robber.g.visible = false; st.walk = undefined; st.reach = undefined; startWindow(); }
   }
 
   // 입력: 앉은 채로 조금 둘러보기, 클릭/스페이스로 쥐기(웹캠이 없을 때), Enter 길게 눌러 건너뛰기
   addEventListener('mousemove', e => {
-    if (!st.active || !(st.phase === 'dinner' || st.phase === 'wait')) return;
+    if (!st.active) return;
     if (document.pointerLockElement !== renderer.domElement && !(e.buttons & 1)) return;
     st.yaw = clamp(st.yaw - e.movementX * 0.0018, -0.9, 0.9);
     st.pitch = clamp(st.pitch - e.movementY * 0.0018, -0.5, 0.45);
   });
-  addEventListener('mousedown', () => { if (st.active && !hasCam()) grab(); });
+  const press = () => { if (!st.active || hasCam()) return; if (st.click) st.click(); else grab(); };
+  addEventListener('mousedown', press);
   const held = new Set();
-  addEventListener('keydown', e => { if (!st.active) return; held.add(e.code); if (e.code === 'Space' && !hasCam()) grab(); });
+  addEventListener('keydown', e => { if (!st.active) return; held.add(e.code); if (e.code === 'Space') press(); });
   addEventListener('keyup', e => held.delete(e.code));
 
   const fwd = new V3(), tmp = new V3(), tmp2 = new V3();
   function update(dt, now) {
     if (!st.active) return;
     st.t += dt;
-    for (let i = st.events.length - 1; i >= 0; i--) if (st.t >= st.events[i].t) { const e = st.events[i]; st.events.splice(i, 1); e.fn(); }
+    const evs = st.events;   // 장면이 바뀌면(phase) 목록이 새로 생긴다: 옛 목록은 거기서 멈춘다
+    for (let i = evs.length - 1; i >= 0 && st.events === evs; i--) if (st.t >= evs[i].t) { const e = evs[i]; evs.splice(i, 1); e.fn(); }
     if (!st.active) return;
     // 건너뛰기
     if (held.has('Enter') || held.has('NumpadEnter')) st.skipHold += dt; else st.skipHold = Math.max(0, st.skipHold - dt * 2);
     skipBar.style.transform = `scaleX(${clamp(st.skipHold / 0.9, 0, 1)})`;
-    if (st.skipHold > 0.9) { finish(); return; }
+    if (st.skipHold > 0.9) { skipChapter(); return; }
+    lab.update(dt, now); bridge.update(dt, now);
+    if (!dining.visible) { if (st.shake > 0) { st.shake *= Math.exp(-dt * 3.5); camera.position.add(tmp.set(Math.random() - 0.5, Math.random() - 0.5, Math.random() - 0.5).multiplyScalar(st.shake * 0.06)); } return; }
+    if (tvMode === 'news' || (now / 120 | 0) % 2) drawTv(now);
 
     if (st.phase === 'wait') {
       if (isFist() && st.t > 0.7) grab();
@@ -463,6 +579,7 @@ body.cine .hud,body.cine #cross,body.cine #fx{display:none!important}
     }
     // 문이 벌컥
     if (st.door !== undefined) { st.door = Math.min(1, st.door); doorPivot.rotation.y = lerp(doorPivot.rotation.y, 1.95, Math.min(1, dt * 26)); }
+    else if (st.doorOpen !== undefined) doorPivot.rotation.y += ((st.doorOpen ? 1.95 : 0) - doorPivot.rotation.y) * Math.min(1, dt * 3);
     else { st.rattle = Math.max(0, (st.rattle || 0) - dt); st.bulge = Math.max(0, (st.bulge || 0) - dt * 5); doorPivot.rotation.y = (st.rattle ? (Math.random() - 0.5) * 0.03 : 0) + st.bulge * 0.12; }
     // 강도가 걸어 들어온다
     if (st.walk !== undefined && st.walk >= 0) {
@@ -476,7 +593,7 @@ body.cine .hud,body.cine #cross,body.cine #fx{display:none!important}
         g.position.copy(a).lerp(b, d / a.distanceTo(b));
         const ph = st.walk * 4.4;
         robber.legs[0].rotation.x = Math.sin(ph) * 0.85; robber.legs[1].rotation.x = -Math.sin(ph) * 0.85;
-        rL.rotation.x += (-2.7 - rL.rotation.x) * Math.min(1, dt * 7); rR.rotation.x = Math.sin(ph) * 0.3;
+        rL.rotation.x += (-1.55 - rL.rotation.x) * Math.min(1, dt * 7);   // 총을 겨누고 걸어온다 rR.rotation.x = Math.sin(ph) * 0.3;
         g.position.y = Math.abs(Math.sin(ph)) * 0.03;
         g.rotation.y = Math.atan2(b.x - a.x, b.z - a.z);
       }
@@ -572,17 +689,26 @@ body.cine .hud,body.cine #cross,body.cine #fx{display:none!important}
       camera.rotation.order = 'YXZ';
       camera.rotation.y += st.yaw; camera.rotation.x += st.pitch;
       if (st.phase !== 'dinner') { st.yaw *= Math.exp(-dt * 0.8); st.pitch *= Math.exp(-dt * 0.8); }
-    } else if (st.phase === 'wake') {
-      if (lidsAnim) { lidsAnim.t += dt; const k = ease(lidsAnim.t / lidsAnim.d); lids(lerp(lidsAnim.from, lidsAnim.to, k)); if (k >= 1) lidsAnim = null;
-        renderer.domElement.style.filter = `blur(${Math.max(0, 10 - st.t * 2.6).toFixed(1)}px)`; }
-      if (st.t > 4) renderer.domElement.style.filter = '';
-      if (move) { move.t += dt; const k = ease(move.t / move.d); camera.position.lerpVectors(move.a.p, move.b.p, k); lookCur.lerpVectors(move.a.l, move.b.l, k); if (k >= 1) move = null; }
-      camera.lookAt(lookCur);
-      camera.position.y += Math.sin(now / 900) * 0.004;
-      if (st.bdoor !== undefined) bdoorPivot.rotation.y += (-1.4 - bdoorPivot.rotation.y) * Math.min(1, dt * 2);
+    } else if (st.phase === 'part' || st.phase === 'black') {
+      // 떠나는 가족: 차례로 문으로 걸어 나간다
+      if (leaving >= 0) {
+        leaving += dt;
+        leavers.forEach((p, i) => {
+          const d = Math.max(0, leaving - i * 0.45) * 1.15;
+          const a = LEAVE[i], m = tmp.set(1.8, 0, -2.6), L1 = a.distanceTo(m);
+          if (d <= 0) return;
+          if (d < L1) { p.g.position.copy(a).lerp(m, d / L1); p.g.rotation.y = Math.atan2(m.x - a.x, m.z - a.z); }
+          else { p.g.position.set(1.8, 0, -2.6 - (d - L1)); p.g.rotation.y = Math.PI; }
+          const ph = d * 6; p.legs[0].rotation.x = Math.sin(ph) * 0.6; p.legs[1].rotation.x = -Math.sin(ph) * 0.6;
+          if (p.g.position.z < -3.3) p.g.visible = false;
+        });
+      } else leavers.forEach(p => { if (p.g.visible) turnHead(p, camera.position, Math.min(1, dt * 3)); });
+      partLook.lerp(leaving >= 0 ? tmp2.set(1.8, 1.2, -2.8) : partCam.l, Math.min(1, dt * 1.5));
+      K.view(partCam.p, partLook, dt);
     }
     if (st.shake > 0) { st.shake *= Math.exp(-dt * 3.5); camera.position.add(tmp.set(Math.random() - 0.5, Math.random() - 0.5, Math.random() - 0.5).multiplyScalar(st.shake * 0.06)); }
   }
   function resize() { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); }
-  return { scene, camera, start, update, resize, finish, get active() { return st.active; }, get phase() { return st.phase; } };
+  return { scene, camera, start, update, resize, finish, get active() { return st.active; }, get phase() { return st.phase; },
+    jump: { door: () => { lab.stop(); lab.startDoor(); }, dinner: startDinner, part: () => { startDinner(); startPart(); }, window: () => { lab.stop(); startWindow(); } }, get t() { return st.t; }, set t(v) { st.t = v; } };
 }

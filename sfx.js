@@ -542,3 +542,15 @@ export function cellar(on) {
   }
   cellarN.g.gain.setTargetAtTime(on ? 0.05 : 0.0001, t, 0.6);
 }
+
+// 오프닝: 경보음, 출입 거부음, 휴대폰 진동
+export function beep(f = 1200, d = 0.12, g = 0.22) {
+  if (!ok()) return;
+  const t = ctx.currentTime;
+  tone(t, { wave: 'square', f0: f, g, a: 0.004, d, lp: 3200, out: out(0, 1, t) });
+}
+export function buzz() {
+  if (!ok()) return;
+  const t = ctx.currentTime;
+  for (const k of [0, 0.28]) tone(t + k, { wave: 'sawtooth', f0: 150, g: 0.18, a: 0.01, d: 0.2, lp: 400, out: out(0.3, 1, t) });
+}

@@ -4,7 +4,7 @@ import * as THREE from 'three';
 import { ConvexHull } from 'three/addons/math/ConvexHull.js';
 import { loadKit, facadeMaterial, STYLES } from './kit.js';
 import * as sfx from './sfx.js?v=7';
-import { makeOpening } from './opening.js?v=5';
+import { makeOpening } from './opening.js?v=6';
 import { makeCity, CELL, CURB, polyLen, pointAt, slicePoly, offsetPoly, inside } from './city.js';
 import { planBuses, DOOR_AHEAD } from './buses.js?v=3';
 import { makeNet, randomCode, CODE_RE } from './net.js?v=5';
@@ -3823,6 +3823,8 @@ function step(now, draw) {
 }
 const opening = makeOpening({ renderer, sfx,
   isFist: () => [...hands.values()].some(h => h.pose === FIST && performance.now() - h.seen < 300),
+  pose: name => { const P = { fist: FIST, middle: MIDDLE, index: INDEX }[name]; return [...hands.values()].some(h => h.pose === P && performance.now() - h.seen < 300); },
+  tip: () => { const h = [...hands.values()].find(h => h.pose === INDEX && performance.now() - h.seen < 300); return h ? toNdc(h) : null; },
   hasCam: () => vision.ready,
   onDone: () => { enterCity(); const f = openingAfter; openingAfter = null; f?.(); } });
 requestAnimationFrame(frame);
